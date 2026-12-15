@@ -1,0 +1,51 @@
+=== REGIME REVIEW: replay194.vrb ===
+Dave vs CDRM13-DFC | 396/426 kfs | t=93s
+
+--- REGIME TIMELINE (flight changes annotated) ---
+  [   0.0-   3.3s |  3.3s] DISENGAGE/TRANSIT
+      spd=247m/s(481kt) alt=3049m rng=3234m aspect=7/7 turn=-1.5 oturn=+0.0 pr=+1.2 roll=-22
+      posture: MUTUAL — both tracking; first correct solution wins
+  -> TRANSITION DISENGAGE/TRANSIT => HEAD-ON @ 3.9s: range closed 995m; speed gained 17m/s
+  [   3.9-   8.5s |  4.5s] HEAD-ON
+      spd=271m/s(527kt) alt=3082m rng=980m aspect=31/34 turn=-2.7 oturn=-11.2 pr=-11.1 roll=+38
+      >> Rule of 45s: attacking at 527kt / 3214ft / 31deg aspect — excess overtake/turn radius; consider terminating the acceleration maneuver to avoid a 3-9 overshoot. [AT-38B p51]
+      posture: MUTUAL — both tracking; first correct solution wins
+  -> TRANSITION HEAD-ON => VERTICAL/Oblique TURN @ 9.1s: range opened 669m; altitude descended 326m; opp aspect shifted +57deg
+  [   9.1-  20.9s | 11.8s] VERTICAL/Oblique TURN
+      spd=245m/s(476kt) alt=1829m rng=1115m aspect=87/78 turn=-9.9 oturn=-23.7 pr=+2.5 roll=+25
+      >> WARNING: energy disadvantage (Es -1126m vs opp) — he can out-climb/out-run you; don't out-turn a jet with more energy. [AT-38B ch3 Es]
+      posture: NEUTRAL — neither tracking; reposition to regain an angle
+  -> TRANSITION VERTICAL/Oblique TURN => 2-CIRCLE (separate centres) @ 21.5s: opp turn rate +9deg/s
+  [  21.5-  30.0s |  8.5s] 2-CIRCLE (separate centres)
+      spd=236m/s(459kt) alt=953m rng=1707m aspect=110/93 turn=-17.4 oturn=-18.3 pr=+2.7 roll=-18
+      >> WARNING: energy disadvantage (Es -609m vs opp) — he can out-climb/out-run you; don't out-turn a jet with more energy. [AT-38B ch3 Es]
+      posture: NEUTRAL — neither tracking; reposition to regain an angle
+  -> TRANSITION 2-CIRCLE (separate centres) => TRANSIT @ 30.6s: marginal reclassification (geometry near a threshold)
+  [  30.6-  39.8s |  9.2s] TRANSIT
+      spd=232m/s(452kt) alt=835m rng=1443m aspect=68/38 turn=-20.8 oturn=-20.4 pr=-0.9 roll=+16
+      posture: DEFENSE — he has the solution on you; break / defensive-turn, don't stay in his cone
+  -> TRANSITION TRANSIT => 2-CIRCLE (separate centres) @ 40.4s: opp aspect shifted +54deg
+  [  40.4-  50.2s |  9.8s] 2-CIRCLE (separate centres)
+      spd=241m/s(469kt) alt=825m rng=1757m aspect=136/81 turn=-16.0 oturn=-18.1 pr=+1.7 roll=-14
+      posture: NEUTRAL — neither tracking; reposition to regain an angle
+  -> TRANSITION 2-CIRCLE (separate centres) => TRANSIT @ 50.9s: marginal reclassification (geometry near a threshold)
+  [  50.9-  60.0s |  9.1s] TRANSIT
+      spd=245m/s(475kt) alt=1380m rng=1576m aspect=87/18 turn=-13.2 oturn=-17.8 pr=-2.8 roll=-39
+      >> OK: energy advantage (Es +213m) — you can dictate whether to engage or break. [AT-38B ch3]
+      posture: DEFENSE — he has the solution on you; break / defensive-turn, don't stay in his cone
+  -> TRANSITION TRANSIT => GUN ENGAGEMENT @ 60.7s: marginal reclassification (geometry near a threshold)
+      VERDICT: transitioned into a gun solution — verify lead/aspect before committing (Rule of 45s if fast/close). [AT-38B p28/p51]
+  [  60.7-  76.4s | 15.7s] GUN ENGAGEMENT
+      spd=233m/s(453kt) alt=1747m rng=1233m aspect=143/40 turn=-16.5 oturn=-16.1 pr=+1.5 roll=-3
+      >> WARNING: bandit behind you at 5-7 o'clock and tracking (da=143/oa=40deg, rng=1233m) — worst-case defensive geometry. Hard-turn to rotate the vulnerable cone; reverse only on high LOS rate. [AT-38B p68/p70]
+      >> Gun: high deflection (da=143°) — outside an easy solution; needs big lead or reposition to a better angle. [AT-38B p28]
+      >> ERROR: 2 firing windows, no opp damage — aiming/lead error at rng 1233m, aspect 143/40. Tracers without hits = correction needed, not more trigger. [Shaw gunnery]
+      posture: NEUTRAL — neither tracking; reposition to regain an angle
+  -> TRANSITION GUN ENGAGEMENT => VERTICAL/Oblique TURN @ 77.0s: marginal reclassification (geometry near a threshold)
+      VERDICT: SUSPECT — entered a turning fight below corner speed; you'll lose the sustained-turn contest. [Shaw ch2]
+  [  77.0-  85.5s |  8.5s] VERTICAL/Oblique TURN
+      spd=219m/s(426kt) alt=2165m rng=672m aspect=123/29 turn=+8.5 oturn=+0.3 pr=-2.9 roll=+15
+      >> WARNING: energy disadvantage (Es -782m vs opp) — he can out-climb/out-run you; don't out-turn a jet with more energy. [AT-38B ch3 Es]
+      >> WARNING: bandit behind you at 5-7 o'clock and tracking (da=123/oa=29deg, rng=672m) — worst-case defensive geometry. Hard-turn to rotate the vulnerable cone; reverse only on high LOS rate. [AT-38B p68/p70]
+      >> ERROR: hit while being tracked from behind — you presented your tail. REC: break/defensive-turn earlier; don't stay in his cone. [AT-38B ch5]
+      posture: DEFENSE — he has the solution on you; break / defensive-turn, don't stay in his cone

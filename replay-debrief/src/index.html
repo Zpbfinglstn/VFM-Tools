@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dave's VFM Replay Debrief</title>
+<link rel="icon" href="/static/assets/emblem.jpg">
+<style>
+  :root { --bg: #0b1020; --surface: #101828; --surface-2: #16203a; --surface-3: #1d2a4a;
+          --border: #22334f; --accent: #58a6ff; --text: #cfe0f5; --text-dim: #8fa3bf; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 0.875rem/1.45 system-ui, sans-serif; overflow: hidden; }
+  #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  #topbar { display: flex; gap: 1ch; align-items: center; flex: 0 0 auto;
+            padding: 0.5rem 0.75rem; background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            position: relative; z-index: 30; } /* v6 §1: above wrapped-drawer modals */
+  #hud { flex: 1 1 auto; text-align: right; white-space: pre; opacity: 0.92;
+         overflow: hidden; text-overflow: ellipsis; }
+  #scene { flex: 1 1 auto; width: 100%; min-height: 0; display: block; cursor: grab; }
+  #scrub { flex: 0 0 7vh; height: 7vh; min-height: 0; width: 100%; display: block; cursor: pointer;
+           border-top: 1px solid var(--border); }
+  select { background: var(--surface-2); color: inherit; border: 1px solid var(--border);
+           border-radius: 6px; padding: 0.3rem 0.5rem; max-width: 40vw; font: inherit; }
+  select:hover { border-color: var(--accent); }
+  select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { background: var(--surface-2); color: inherit; border: 1px solid var(--border);
+           border-radius: 6px; min-height: 2.5rem; min-width: 2.5rem; font: inherit;
+           cursor: pointer; }
+  button:hover { background: var(--surface-3); border-color: var(--accent); }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #topbar { background: rgba(16,24,40,0.82); backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px); }
+  #docpanel, #lessonoverlay, #settingspanel { backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px); font-variant-numeric: tabular-nums;
+    border-color: rgba(120,165,255,0.16) !important; }
+  #hud, #transport { font-variant-numeric: tabular-nums; }
+  #scene, #scrub { touch-action: none; user-select: none; -webkit-user-select: none; } /* v5 phase 2 + v7 §1: browser must not steal drag/pinch */
+  @media (max-width: 50rem) { /* v5 mobile: blur over a mutating canvas is a
+    composite killer — solid surfaces, no GPU backdrop pass */
+    #topbar, #docpanel, #lessonoverlay, #settingspanel {
+      backdrop-filter: none; -webkit-backdrop-filter: none; }
+    #topbar { background: rgba(11,16,32,0.96); }
+    #docpanel, #lessonoverlay, #settingspanel { background: rgba(11,16,32,0.96) !important; }
+    /* v5 phase 3: thumb-scrubbable strip, full-width modals, topbar drawer */
+    #scrub { flex: 0 0 44px; height: 44px; }
+    #lessonoverlay, #settingspanel, #helpoverlay {
+      left: 8px !important; right: 8px !important; width: auto !important;
+      max-width: none !important; transform: none !important;
+      top: calc(var(--topbar-h, 52px) + 6px); bottom: auto; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <select id="replay" aria-label="replay"></select>
+    <span id="hud">loading…</span>
+  </div>
+  <canvas id="scene"></canvas>
+  <canvas id="scrub" aria-label="timeline scrubber"></canvas>
+</div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+// Phase E1: in-browser .vrb parser — vendored zero-dep LZ4 block decompressor +
+// a 1:1 JS port of vrb_parser.py (VTReplayConverter, LSantos2003, MIT-ish community
+// RE of the Boundless Dynamics replay format). The LZ4 block decompressor below is
+// an original, format-faithful implementation of the public-domain LZ4 block format
+// (Yann Collet's specification); no external code or URLs. The parser port preserves
+// the int32 PACKED-quaternion delta carry exactly (README §7 pitfall 1: dquat is
+// int32 arithmetic on the packed value with wrap32 — NEVER 4 independent int8
+// component deltas, which would corrupt cross-byte borrows). Pure module,
+// node-importable; throws Error on bad version / LZ4 failure / truncation.
+
+// ---- vendored LZ4 block decompressor (format-faithful, ~50 lines) ----
+// Sequence layout: [token][lit-ext?][literals][offset u16le][match-ext?] then the
+// match is copied byte-by-byte from output (overlap allowed, offset >= 1).
+function lz4Uncompress(src) {
+  const MINMATCH = 4;
+  let cap = Math.max(1024, src.length * 256); // engine uses len*255 as the hint
+  let out = new Uint8Array(cap);
+  let op = 0, ip = 0;
+  const n = src.length;
+  const ensure = need => {
+    if (need <= cap) return;
+    let c = cap;
+    while (c < need) c *= 2;
+    const next = new Uint8Array(c);
+    next.set(out.subarray(0, op));
+    out = next; cap = c;
+  };
+  const readExt = () => { // sum of extension bytes (255s until a final <255)
+    let v = 0, b;
+    do { if (ip >= n) throw new Error('LZ4: truncated extension'); b = src[ip++]; v += b; } while (b === 255);
+    return v;
+  };
+  while (ip < n) {
+    const token = src[ip++];
+    let litLen = token >> 4;
+    if (litLen === 15) litLen = 15 + readExt();
+    ensure(op + litLen);
+    if (ip + litLen > n) throw new Error('LZ4: truncated literals');
+    out.set(src.subarray(ip, ip + litLen), op); ip += litLen; op += litLen;
+    if (ip >= n) break; // final sequence is literals-only => end of block
+    if (ip + 2 > n) throw new Error('LZ4: truncated offset');
+    const offset = src[ip] | (src[ip + 1] << 8); ip += 2;
+    if (offset === 0 || offset > op) throw new Error('LZ4: invalid offset');
+    let mLen = (token & 0x0f) + MINMATCH;
+    if ((token & 0x0f) === 15) mLen = 15 + readExt() + MINMATCH;
+    ensure(op + mLen);
+    for (let k = 0; k < mLen; k++) out[op] = out[op - offset], op++;
+  }
+  return out.subarray(0, op);
+}
+
+// ---- little-endian binary reader (mirrors vrb_parser.Reader) ----
+class Reader {
+  constructor(dv) { this.dv = dv; this.p = 0; }
+  i() { const v = this.dv.getInt32(this.p, true); this.p += 4; return v; }
+  f() { const v = this.dv.getFloat32(this.p, true); this.p += 4; return v; }
+  b() { const v = this.dv.getUint8(this.p); this.p += 1; return v; }
+  s() {
+    const len = this.i();
+    const bytes = new Uint8Array(this.dv.buffer, this.dv.byteOffset + this.p, len);
+    this.p += len;
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  v3() { return [this.f(), this.f(), this.f()]; }
+}
+
+// packed int32 -> 4 signed int8 (LE) / 127 — the engine's i8 quat mode
+function quatInt8(qi) {
+  const q = [0, 0, 0, 0];
+  for (let k = 0; k < 4; k++) {
+    let byte = (qi >>> (8 * k)) & 0xff;
+    if (byte > 127) byte -= 256;
+    q[k] = byte / 127;
+  }
+  return q;
+}
+
+function normalize(q) {
+  const nq = Math.hypot(q[0], q[1], q[2], q[3]) || 1.0;
+  return [q[0] / nq, q[1] / nq, q[2] / nq, q[3] / nq];
+}
+
+// Engine track-attribution rules (regime.py:126-166) ported UI-side so the raw-.vrb
+// upload path matches cache mode: dave = the track labeled 'dave' (case-insensitive);
+// opponent = the non-Dave track with the smallest closest-approach (stride-4 over
+// Dave's keyframes, nearest-at-t in the candidate) — NOT merely the first track,
+// which is wrong with 6+ labeled tracks (hermes screen finding on replay157).
+export function nearestAt(kfs, t) { // index of last kf with kf[0] <= t (binary search)
+  if (!kfs.length) return -1;
+  let lo = 0, hi = kfs.length - 1;
+  if (t <= kfs[0][0]) return 0;
+  if (t >= kfs[hi][0]) return hi;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (kfs[m][0] <= t) lo = m; else hi = m; }
+  return lo;
+}
+
+export function pickTracks(tracks) {
+  const name = t => (t.meta ? String(t.meta[1]) : String(t.eid));
+  const dave = tracks.find(t => name(t).toLowerCase() === 'dave') || tracks[0] || null;
+  if (!dave) return [null, null];
+  let opp = null, best = Infinity;
+  for (const o of tracks) {
+    if (o === dave) continue;
+    for (let i = 0; i < dave.kfs.length; i += 4) {
+      const j = nearestAt(o.kfs, dave.kfs[i][0]);
+      if (j < 0) continue;
+      const d = Math.hypot(dave.kfs[i][1] - o.kfs[j][1], dave.kfs[i][2] - o.kfs[j][2],
+                           dave.kfs[i][3] - o.kfs[j][3]);
+      if (d < best) { best = d; opp = o; }
+    }
+  }
+  return [dave, opp];
+}
+
+export function parseVrb(arrayBuffer) {
+  let data;
+  try {
+    data = lz4Uncompress(new Uint8Array(arrayBuffer));
+  } catch (e) {
+    throw new Error(`LZ4 decompress failed: ${e.message}`);
+  }
+  const r = new Reader(new DataView(data.buffer, data.byteOffset, data.length));
+  const total = data.length;
+  const ver = r.i();
+  if (ver !== 1) throw new Error(`unexpected .vrb version ${ver} (expected 1)`);
+  const ntrk = r.i();
+  const tracks = [];
+  for (let ti = 0; ti < ntrk; ti++) {
+    const eid = r.i(), etype = r.i();
+    let meta = null;
+    if (r.b() > 0) meta = [r.i(), r.s()];
+    const nkf = r.i();
+    const kfs = [];
+    let prev = null; // [t, pos, vel, q, packedInt32]
+    for (let i = 0; i < nkf; i++) {
+      let t = r.f();
+      let pos, vel, q, packed;
+      if (prev === null) {
+        pos = r.v3(); vel = r.v3(); packed = r.i();
+        q = quatInt8(packed);
+      } else {
+        t += prev[0];
+        const fl = r.b();
+        const dpos = (fl & 1) ? r.v3() : [0, 0, 0];
+        const dvel = (fl & 2) ? r.v3() : [0, 0, 0];
+        pos = [prev[1][0] + dpos[0], prev[1][1] + dpos[1], prev[1][2] + dpos[2]];
+        vel = [prev[2][0] + dvel[0], prev[2][1] + dvel[1], prev[2][2] + dvel[2]];
+        if (fl & 4) {
+          // int32 arithmetic on the PACKED quaternion (cross-byte borrows), NOT
+          // per-component int8 — README §7.1. (prev + num) | 0 == wrap32.
+          packed = (prev[4] + r.i()) | 0;
+          q = quatInt8(packed);
+        } else { packed = prev[4]; q = prev[3]; }
+      }
+      q = normalize(q);
+      kfs.push([t, pos[0], pos[1], pos[2], vel[0], vel[1], vel[2], q[0], q[1], q[2], q[3]]);
+      prev = [t, pos, vel, q, packed];
+    }
+    tracks.push({ eid, etype, meta, kfs });
+  }
+  const nct = r.i();
+  if (nct > 0) { // engine parity: custom-track keyframe layout unknown -> stop here
+    return { ver, tracks, events: [], bytesConsumed: r.p, byteTotal: total };
+  }
+  const events = [];
+  const ne = r.i();
+  for (let i = 0; i < ne; i++) {
+    const tidx = r.b();
+    const t = r.f();
+    const etype = tidx !== 0 ? r.b() : -1;
+    const ev = { tidx, t, etype };
+    if (tidx === 2) { ev.pos = r.v3(); ev.qi = r.i(); }
+    else if (tidx === 3) {
+      ev.pos = r.v3(); ev.vel = r.v3(); ev.bid = r.i();
+      ev.endPos = r.v3(); ev.endVel = r.v3(); ev.endT = r.f();
+    } else if (tidx === 4) { ev.bid = r.i(); }
+    else if (tidx === 5) { ev.targetId = r.i(); }
+    events.push(ev);
+  }
+  return { ver, tracks, events, bytesConsumed: r.p, byteTotal: total };
+}
+
+// .vri players -> ledger-shape + the 1v1 gate inputs. Entity count falls back to
+// meta-labeled motion tracks when .vri is absent (raw .vrb-only uploads).
+export function mergeVri(parsed, vriJson) {
+  const players = ((vriJson && vriJson.players) || []).map(p => ({
+    name: p.name, kills: p.kills || 0, deaths: p.deaths || 0,
+    team: p.team, vehicle: p.vehicle,
+  }));
+  const labeled = parsed.tracks.filter(t => t.meta).length;
+  const playerCount = Math.max(players.length, labeled);
+  let winner = null;
+  if (players.length === 2) winner = players[0].kills >= players[1].kills ? players[0].name : players[1].name;
+  return { players, playerCount, isOneVOne: playerCount === 2, winner };
+}
