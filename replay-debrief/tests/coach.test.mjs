@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildTimeline } from '../static/doctrine-engine.js';
-import { liveState, advantageMeter, telemetryRows , cardFor } from '../static/coach.js';
+import { liveState, advantageMeter, telemetryRows , cardFor, outcomeAt } from '../static/coach.js';
 import { setPerspective } from '../static/perspective.js';
 
 const CACHE = '/workspace/vfm-replay/ui/cache/replays';
@@ -117,4 +117,34 @@ test('v16.4.1: lift_misplaced card interpolates the engine value (no null)', () 
   const card = cardFor(a, {});
   assert.ok(card && !/null/.test(card.why), `why: ${card && card.why}`);
   assert.ok(card.why.includes('72\u00b0'), card.why);
+});
+
+test('outcomeAt: post-kill tail announces outcome; flips with perspective; null mid-fight', () => {
+  const d255 = JSON.parse(readFileSync(`${CACHE}/replay255.json`, 'utf8'));
+  const d232 = JSON.parse(readFileSync(`${CACHE}/replay232.json`, 'utf8'));
+  const a = outcomeAt(d255, 35.0);
+  assert.ok(a && a.won && a.isFinal && a.method === 'Gun', JSON.stringify(a));
+  setPerspective('opponent');
+  const b = outcomeAt(d255, 35.0);
+  assert.ok(b && !b.won && b.isFinal, JSON.stringify(b));
+  setPerspective('dave');
+  assert.equal(outcomeAt(d255, 20.0), null);          // mid-fight — no outcome
+  const c = outcomeAt(d232, 100.0);
+  assert.ok(c && !c.won && c.isFinal, JSON.stringify(c));
+  setPerspective('opponent');
+  const e = outcomeAt(d232, 100.0);
+  assert.ok(e && e.won && e.isFinal, JSON.stringify(e));
+  setPerspective('dave');
+});
+test('outcomeAt resolves anonymized bundle labels (Pilot 1/Pilot 2), not track keys', () => {
+  const d = { timeline: { header: { end_t: 44, dave_label: 'Pilot 1', opp_label: 'Pilot 2' },
+                          segments: [{ start: 0, end: 35.6 }] },
+              tracks: { dave: { label: 'Pilot 1' }, opponent: { label: 'Pilot 2' } },
+              ledger: { gun_kills: [{ t: 30.97, killer: 'Pilot 1', victim: 'Pilot 2', method: 'Gun' }] } };
+  const a = outcomeAt(d, 35.0);
+  assert.ok(a && a.won && a.isFinal, JSON.stringify(a));
+  setPerspective('opponent');
+  const b = outcomeAt(d, 35.0);
+  assert.ok(b && !b.won && b.isFinal, JSON.stringify(b));
+  setPerspective('dave');
 });

@@ -65,7 +65,13 @@ export function jetType(data) {
   };
   // v5: keys match PERSPECTIVE track keys ('dave'/'opponent') — render.js looks up
   // jt[sl.bandit] with sl.bandit='opponent'; the old 'opp' key silently missed.
-  return { dave: resolve(hl.dave_label), opponent: resolve(hl.opp_label) };
+  // v16.5.1: resolve EVERY allTracks key — stray aircraft ('15' in r157) previously
+  // fell through to the pair jets and rendered with the wrong planform.
+  const out = { dave: resolve(hl.dave_label), opponent: resolve(hl.opp_label) };
+  for (const tr of (data && data.allTracks) || []) {
+    if (tr && tr.key) out[tr.key] = resolve(tr.label);
+  }
+  return out;
 }
 
 export function cockpitMesh(model) {

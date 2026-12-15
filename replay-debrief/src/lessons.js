@@ -8,8 +8,10 @@
 // pattern doctrine.js/controls.js already established.
 import { state, render } from './app.js';
 import { lerpKf } from './render.js';
-import { sideLabels, onPerspectiveChange } from './perspective.js';
-import { parseFinding, IMPACT, cardFor, cards, closureAt, KT, FT, regimePlain } from './coach.js';
+import { sideLabels, rawSideLabels, onPerspectiveChange, isMulti } from './perspective.js';
+// v16.5: lobby board reuse (eval-safe: handlers only; doctrine.js precedes lessons.js in ORDER)
+import { buildLobbyBoard, buildKillFeed } from './doctrine.js';
+import { parseFinding, IMPACT, cardFor, cards, closureAt, KT, FT, regimePlain, outcomeAt } from './coach.js';
 
 const $ = id => document.getElementById(id);
 
@@ -169,6 +171,19 @@ function buildOverlay() {
   const segs = allSegs.filter(s => (s.annotations || []).length);
   // v8 §4.3: Match Debrief summary — flight card for the SELECTED pilot.
   appendSummary(allSegs);
+  // v16.5: multi-aircraft lobby — scoreboard + kill feed replace the segment cards
+  if (isMulti(state.data) || (state.data && state.data._oneVOne === false)) {
+    const raw = rawSideLabels(state.data, state.t);
+    overlay.appendChild(buildLobbyBoard(state.data, raw.selfLabel));
+    overlay.appendChild(buildKillFeed(state.data, raw.selfLabel,
+      t => { const t0 = Math.max(0, t - 3);
+        if (window.__vfmJump) window.__vfmJump(t0); else { state.t = t0; render(); }
+        if (narrow()) close(); }));
+    if (typeof window !== 'undefined')
+      window.__vfmLessons = { rows: 0, keys: 0, energies: [], collapsed: 0,
+                              summary: window.__vfmLessonSummary || null, multi: true };
+    return;
+  }
   // KEY MOMENTS: top-3 by COMBAT IMPACT (v3 §3): hit > missed kill > energy/rate error > warning > note
   const impact = s => Math.max(0, ...(s.annotations || []).map(a => IMPACT[parseFinding(a).id] || 0));
   const keys = segs.filter(s => impact(s) > 0)
@@ -258,6 +273,20 @@ function appendSummary(allSegs) {
   h.textContent = 'FLIGHT CARD — this replay, your perspective';
   box.appendChild(h);
   const line = txt => { const d = document.createElement('div'); d.className = 'lesson-summary-l'; d.textContent = txt; box.appendChild(d); return d; };
+  // v16.4.5: match outcome line — flips with View as:.
+  // v16.4.6: probe past the final segment end — segmentReplay stops ~0.1 s BEFORE
+  // the kill timestamp, so the last segment end can precede the kill.
+  const hdrEnd = ((state.data && state.data.timeline && state.data.timeline.header) || {}).end_t || 0;
+  const out = state.data && allSegs.length
+    ? outcomeAt(state.data, Math.max(hdrEnd, allSegs[allSegs.length - 1].end + 1)) : null;
+  if (out) {
+    const pl = (state.data.ledger && state.data.ledger.players) || {};
+    const arr = Array.isArray(pl) ? pl : Object.values(pl);
+    const selfName = String((rawSideLabels(state.data) || {}).selfLabel || '').trim().toLowerCase();
+    const p = arr.find(x => String(x.name || '').trim().toLowerCase() === selfName) || {};
+    const d = line(`Outcome: ${out.won ? 'Victory' : 'Defeat'} (${p.kills || 0}K / ${p.deaths || 0}D)`);
+    d.style.color = out.won ? '#3fb950' : '#f85149';
+  }
   line('Phase split: ' + top3.map(([r, d]) => `${regimePlain(r)} ${Math.round(d / total * 100)}%`).join(' \u00b7 '));
   if (t2 > 0)
     line(`2-circle rate: you ${(turnW / t2).toFixed(1)} vs bandit ${(oturnW / t2).toFixed(1)} \u00b0/s \u00b7 ${Math.round(cornerW / t2 * 100)}% of the time near corner speed`);

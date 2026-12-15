@@ -4,7 +4,7 @@
 // with identity -> +z forward (regime.py:38 fwd() convention).
 // v16.3 §6: 3D jet faces + body-axis rotation for the orbit marker
 import { jetType, jet3DFaces, rotQ, INK_SCALE } from './jetmodels.js';
-import { sideLabels } from './perspective.js';
+import { sideLabels, isMulti, isTrackActive } from './perspective.js';
 import { SETTINGS } from './settings.js';
 
 const MARKER_M = 50; // aircraft icon length in world meters (phase B: 30 -> 50)
@@ -255,7 +255,8 @@ function marker(ctx, rows, t, cam, view, color, role, label, model) {
     ctx.beginPath(); ctx.moveTo(s0.x, s0.y); ctx.lineTo(s2.x, s2.y); ctx.stroke();
   }
   // role label above icon, dark halo under fill for legibility over grid/tracks
-  const txt = `${role} — ${label ?? ''} (${model})`; // F1: plane type beside the name
+  // v16.5: role null -> callsign-only label (multi-aircraft non-focus aircraft)
+  const txt = role ? `${role} — ${label ?? ''} (${model})` : `${label ?? ''} (${model})`; // F1: plane type beside the name
   ctx.font = '12px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.lineWidth = 3;
@@ -285,9 +286,127 @@ function legend(ctx, data, view, jt, sl) {
   });
 }
 
+
+// ---- v16.5 (Gemini spec + addendum): multi-aircraft scene layer -------------
+// Every aircraft draws in its TEAM color (friendly blue / hostile red); missiles
+// are small orange-red dots with a short trail; flares are amber-white sparks
+// with a 0.6 s fading ember trail (NO label, NO threat alert — addendum §1).
+
+export const TEAM_BLUE = '#44aaff';
+export const TEAM_RED = '#ff6666';
+
+function drawMissiles(ctx, data, t, cam, view) {
+  for (const m of data.missiles || []) {
+    if (t < m.tStart || t > m.tEnd) continue;
+    const st = lerpKf(m.kfs, t);
+    const p = project(st.pos, cam, view.w, view.h);
+    if (p.depth <= 0) continue;
+    // short trail: last ~1.2 s of the flight path
+    ctx.strokeStyle = 'rgba(255,94,58,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (const k of m.kfs) {
+      if (k[0] > t) break;
+      if (k[0] < t - 1.2) continue;
+      const q = project([k[1], k[2], k[3]], cam, view.w, view.h);
+      if (q.depth <= 0) { started = false; continue; }
+      if (!started) { ctx.moveTo(q.x, q.y); started = true; } else ctx.lineTo(q.x, q.y);
+    }
+    const pNow = project(st.pos, cam, view.w, view.h);
+    if (pNow.depth > 0) { ctx.lineTo(pNow.x, pNow.y); }
+    ctx.stroke();
+    ctx.fillStyle = '#ff5e3a';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 2.4, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillStyle = '#ffd2c4';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 1.0, 0, 2 * Math.PI); ctx.fill();
+  }
+}
+
+// v16.5.2 §E: flare ember persistence — the bloom stays visible (fading) for
+// FLARE_PERSIST_S after tEnd; the ribbon spans FLARE_TRAIL_S of flight path.
+const FLARE_PERSIST_S = 2.5;
+const FLARE_TRAIL_S = 2.5;
+
+function drawFlares(ctx, data, t, cam, view) {
+  // addendum §1: active flares = glowing amber-white sparks + ember ribbon; no
+  // text label, no inbound alert. v16.5.2 §E: 2.5 s trail + post-tEnd fade.
+  for (const fl of data.flares || []) {
+    if (t < fl.tStart || t > fl.tEnd + FLARE_PERSIST_S || !fl.kfs || !fl.kfs.length) continue;
+    const tClamped = Math.min(t, fl.tEnd);
+    const fade = t <= fl.tEnd ? 1.0 : Math.max(0, 1 - (t - fl.tEnd) / FLARE_PERSIST_S);
+    const st = lerpKf(fl.kfs, tClamped);
+    const p = project(st.pos, cam, view.w, view.h);
+    const age = tClamped - fl.tStart;
+    // Persistent ember/smoke ribbon along the flare's flight path
+    ctx.strokeStyle = `rgba(255,190,59,${(0.55 * fade).toFixed(3)})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (const k of fl.kfs) {
+      if (k[0] > tClamped) break;
+      if (k[0] < t - FLARE_TRAIL_S) continue;
+      const q = project([k[1], k[2], k[3]], cam, view.w, view.h);
+      if (q.depth <= 0) { started = false; continue; }
+      if (!started) { ctx.moveTo(q.x, q.y); started = true; } else ctx.lineTo(q.x, q.y);
+    }
+    if (started && p.depth > 0) ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    if (p.depth <= 0) continue;
+    const glow = (0.72 + 0.28 * Math.sin(age * 25)) * fade; // bright ember shimmer
+    ctx.globalAlpha = glow * 0.35;
+    ctx.fillStyle = '#ff9d3f';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 8.5 * (0.6 + 0.4 * fade), 0, 2 * Math.PI); ctx.fill();
+    ctx.globalAlpha = glow;
+    ctx.fillStyle = '#ffbe3b';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 4.2 * (0.5 + 0.5 * fade), 0, 2 * Math.PI); ctx.fill();
+    if (t <= fl.tEnd) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 1.8, 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawMultiScene(ctx, data, t, cam, view) {
+  const sl = sideLabels(data, t);
+  const all = data.allTracks || [];
+  // v16.5: allTracks entries are metadata (key/eid/label/team) — the motion
+  // lives in data.keyframes[key] (pair keys dave/opponent included).
+  const kfAll = data.keyframes || {};
+  const rows = all.map(tr => validRows(kfAll[tr.key] || []));
+  groundGrid(ctx, rows.reduce((a, r) => a.concat(r), []), cam, view);
+  const maxDistM = (SETTINGS.trailDistFt || 0) * 0.3048;
+  const jt = jetType(data);
+  for (let i = 0; i < all.length; i++) {
+    const tr = all[i], r = rows[i];
+    if (!r.length || !isTrackActive(data, tr, r, t)) continue; // v16.5.1: dead players leave the map
+    const isSelf = tr.key === sl.self;
+    const isBandit = tr.key === sl.bandit;
+    const friendly = tr.team != null && sl.selfTeam != null
+      ? String(tr.team) === String(sl.selfTeam)
+      : isSelf; // no team data: self blue, everyone else red (conservative)
+    const color = isSelf ? TEAM_BLUE : (friendly ? TEAM_BLUE : TEAM_RED);
+    fadedTrail(ctx, r, t, cam, view, color, maxDistM);
+    const role = isSelf ? 'SELF' : (isBandit ? 'BANDIT' : null);
+    marker(ctx, r, t, cam, view, color, role, tr.label, jt[tr.key] || 'generic');
+  }
+  drawMissiles(ctx, data, t, cam, view);
+  drawFlares(ctx, data, t, cam, view);
+  if (typeof window !== 'undefined') {
+    // v16.5: multi branch returns before the 1v1 __vfmJets assignment — keep
+    // the E3 jet-id hook live (r157: dave T16, stray '15' opponent -> generic).
+    window.__vfmJets = jt;
+    window.__vfmMulti = { aircraft: all.length,
+                          missiles: (data.missiles || []).length,
+                          flares: (data.flares || []).length } };
+}
+
 export function drawScene(ctx, data, t, cam, view) {
   ctx.fillStyle = '#0b1020';
   ctx.fillRect(0, 0, view.w, view.h);
+  // v16.5: multi-aircraft lobby — every jet in team colors + missiles + flares
+  if (isMulti(data)) { drawMultiScene(ctx, data, t, cam, view); return; }
   // F3c (Dave item 7): SELF/BANDIT keys + labels follow the chosen perspective —
   // self renders blue/SELF, bandit red/BANDIT (was hardcoded dave/opp).
   const sl = sideLabels(data);

@@ -379,7 +379,11 @@ function atNearest(ts, t) { let b = 0, bd = Infinity; for (let k = 0; k < ts.len
 // Pair-aware build: classify {self, bandit} then attach verbatim annotations/stats/
 // transitions. Byte-identical to the engine's parse_timeline(regime.run()) output.
 export function buildTimeline(replayData, pair) {
-  const D = trackFeatures(replayData.keyframes[pair.self]), O = trackFeatures(replayData.keyframes[pair.bandit]);
+  // v16.5.1: stale perspective key on replay switch (multi 'p2' -> 1v1) has no
+  // keyframe array — return an empty timeline instead of throwing in trackFeatures.
+  const kSelf = replayData.keyframes[pair.self], kBandit = replayData.keyframes[pair.bandit];
+  if (!Array.isArray(kSelf) || !Array.isArray(kBandit)) return { segments: [], transitions: [] };
+  const D = trackFeatures(kSelf), O = trackFeatures(kBandit);
   const selfLabel = labelFor(replayData, pair.self);
   const banditLabel = labelFor(replayData, pair.bandit);
   const killTs = (((replayData.ledger || {}).gun_kills) || []).map(k => k.t);
@@ -488,6 +492,10 @@ let currentData = null;
 export function setCurrentData(data) { currentData = data; }
 export function computeAndAttach(replayData) {
   currentData = replayData;
+  // v16.5 (addendum): multi-aircraft replays carry NO 1v1 doctrine — the engine
+  // pair analysis does not describe an 8-ship lobby. segments stay [] and the
+  // Coach/Lessons panels render the lobby scoreboard + kill feed instead.
+  if (replayData && replayData._oneVOne === false) return null;
   const per = getPerspective();
   const tl = buildTimeline(replayData, { self: per.self, bandit: per.bandit });
   replayData.timeline = Object.assign({}, replayData.timeline, tl, { schema: 10 }); // v16.4.4: gun-card ownership gate + strict eid damage recompute caches

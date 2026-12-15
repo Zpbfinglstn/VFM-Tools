@@ -16,9 +16,9 @@ kfs are FLAT [t, px,py,pz, vx,vy,vz, qx,qy,qz,qw] (full precision, no rounding).
 import sys, os, json, math
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)   # upload layout: tests -> folder root
-sys.path.insert(0, os.path.join(ROOT, 'engine'))   # vrb_parser / review / regime
-sys.path.insert(0, os.path.join(ROOT, 'tools'))    # debrief_json
+ROOT = os.path.dirname(os.path.dirname(HERE))   # ui/tests -> repo root (engine modules live there)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'ui'))
 from vrb_parser import parse          # noqa: E402
 from review import Track              # noqa: E402
 

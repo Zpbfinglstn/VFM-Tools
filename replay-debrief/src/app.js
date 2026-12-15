@@ -7,7 +7,7 @@ import { drawHud, pullCue, N_MAX } from './hud.js';
 import { initControls } from './controls.js';
 import { initDoctrine, updatePanel, drawBands, segIndexAt } from './doctrine.js';
 import { setCurrentData, computeAndAttach } from './doctrine-engine.js';
-import { getPerspective } from './perspective.js';
+import { getPerspective, isMulti, resolveBandit, sideLabels, rawSideLabels, listPlayers, setPerspective } from './perspective.js';
 // v9 §2.3: pullCue corner-speed table key (jetType is a pure leaf import)
 import { jetType } from './jetmodels.js';
 import { initHelp } from './help.js';
@@ -72,18 +72,28 @@ function daveExtent(rows) {
 
 function followCamera() {
   const d = state.data.keyframes;
-  const dv = validRows(d.dave), op = validRows(d.opponent);
+  const per = getPerspective();
+  const selfKey = per.self || 'dave';
+  const banditKey = isMulti(state.data) ? resolveBandit(state.data, state.t) : (per.bandit || 'opponent');
+  // v16.5.2: banditKey may be null (multi lobby, all hostiles down) — no ghost
+  // fallback to the stale 'opponent' pair track.
+  const dv = validRows(d[selfKey] || d.dave), op = validRows(banditKey ? d[banditKey] : null);
   const dp = dv.length ? lerpKf(dv, state.t).pos : null;
   const opp = op.length ? lerpKf(op, state.t).pos : null;
   let rng;
-  if (dp && opp) {
+  if (SETTINGS.cameraFocus === 'self' && dp) {
+    // v16.5.1: focus camera directly on the selected player (default; toggleable
+    // anytime via the Cam button). Range caps at 1800 m so the chase stays tight.
+    state.cam.target = dp;
+    rng = opp ? Math.min(Math.hypot(dp[0] - opp[0], dp[1] - opp[1], dp[2] - opp[2]), 1800) : 900;
+  } else if (dp && opp) {
     state.cam.target = [(dp[0] + opp[0]) / 2, (dp[1] + opp[1]) / 2, (dp[2] + opp[2]) / 2];
     rng = Math.hypot(dp[0] - opp[0], dp[1] - opp[1], dp[2] - opp[2]);
-  } else if (dp) { // degenerate: opp empty -> target dave, autoDist from dave extent
+  } else if (dp) { // degenerate: opp empty -> target self, autoDist from extent
     state.cam.target = dp;
     rng = daveExtent(dv);
-  } else return; // no dave track either — leave cam untouched
-  state.cam.dist = Math.min(8000, Math.max(900, rng * 2.5 + 500)) * state.cam.zoom;
+  } else return; // no self track either — leave cam untouched
+  state.cam.dist = Math.min(8000, Math.max(850, rng * 2.5 + 500)) * state.cam.zoom;
 }
 
 // Phase 7 (standalone): data tags embedded in the built HTML win over fetch —
@@ -123,6 +133,15 @@ export async function loadReplay(name) {
     hudError(`load failed for ${name}: ${err}`);
     return;
   }
+  // v16.5.1: reset perspective BEFORE computeAndAttach/render if the new replay lacks
+  // the previous replay's track key (e.g., switching from multi 'p0' -> 1v1 'dave'/'opponent')
+  // — a stale key threw TypeError on keyframes['p0'] (undefined) and froze the viewer.
+  const validPlayers = listPlayers(state.data).map(p => p.id);
+  if (validPlayers.length && !validPlayers.includes(getPerspective().self)) {
+    setPerspective(validPlayers[0], validPlayers);
+  }
+  if (isMulti(state.data)) SETTINGS.cameraFocus = 'self';
+  if (typeof syncCamFocusBtn === 'function') syncCamFocusBtn();
   setCurrentData(state.data);   // v7 §2.6: View-as recompute works on bundled demos too
   // v8 §1.2: switching replays WHILE viewing as Pilot 2 must recompute the timeline for
   // the Pilot-2 pair (the cached timeline is built for the default dave/opponent pair).
@@ -130,7 +149,8 @@ export async function loadReplay(name) {
   // ownership gate + strict eid damage; ownership windows from v16.4.3)
   // rules on EVERY load (was: only on a Pilot-2 flip, so bundled demos kept stale
   // doctrine); a perspective flip still recomputes for the chosen pair.
-  if ((state.data.timeline && (state.data.timeline.schema || 1) < 10) || getPerspective().self !== 'dave') computeAndAttach(state.data);
+  // v16.5.1: multi-aircraft lobbies carry no 1v1 doctrine — skip the pair build.
+  if (state.data._oneVOne !== false && ((state.data.timeline && (state.data.timeline.schema || 1) < 10) || getPerspective().self !== 'dave')) computeAndAttach(state.data);
   const e = endT();
   const qs = new URLSearchParams(location.search);
   const want = parseFloat(qs.get('t'));
@@ -169,18 +189,36 @@ function updateHud() {
   // v5 phase 3: display-only anonymization — LEDGER MATCHING stays on real labels
   // v8 §1.2: readout ordered by perspective — SELF first, BANDIT second.
   const per = getPerspective();
+  // v16.5: multi-aircraft — sideLabels resolves the bandit (nearest hostile) and
+  // allTracks labels; 1v1 output is unchanged (same labels, same K/D lookup).
+  const multi = isMulti(d);
+  const sl = multi ? sideLabels(d, state.t) : per;
+  const raw = multi ? rawSideLabels(d, state.t) : null;
   const lblFor = k => SETTINGS.anonymizeNames ? (k === 'dave' ? 'Pilot 1' : 'Pilot 2')
     : (k === 'dave' ? (hdr.dave_label || 'Dave') : (hdr.opp_label || 'Opponent'));
-  const realLbl = k => (k === 'dave' ? hdr.dave_label : hdr.opp_label);
-  const killsFor = k => {
-    const ent = (d.ledger.kills_ledger.find(x => x.player === realLbl(k)) || {});
+  const realLbl = k => (multi ? (raw && (k === sl.self ? raw.selfLabel : raw.banditLabel))
+    : (k === 'dave' ? hdr.dave_label : hdr.opp_label));
+  const killsFor = (k, label) => {
+    // v16.5.1: ledger.players is the authoritative K/D source (dict = cache shape,
+    // list = .vri-bridge); kills_ledger only carries kill counts, no deaths.
+    const pl = (d.ledger && d.ledger.players) || {};
+    const plist = Array.isArray(pl) ? pl : Object.values(pl);
+    const p = plist.find(x => x && String(x.name || '').trim().toLowerCase() === String(label || '').trim().toLowerCase());
+    if (p && p.kills != null) return multi ? `${p.kills}K/${p.deaths || 0}D` : `${p.kills}K`;
+    const ent = ((d.ledger.kills_ledger || []).find(x => x.player === label) || {});
     if (ent.kills != null) return `${ent.kills}K`;
-    return (k === 'dave' && e.dave) ? `${e.dave.kills}K/${e.dave.deaths}D` : '?';
+    return (!multi && k === 'dave' && e.dave) ? `${e.dave.kills}K/${e.dave.deaths}D` : '?';
   };
-  let txt =
-    `t=${state.t.toFixed(1)}/${fmtDur(hdr.end_t)}s | ${seg ? seg.regime : '—'} | ` +
-    `${lblFor(per.self)} ${killsFor(per.self)} vs ` +
-    `${lblFor(per.bandit)} ${killsFor(per.bandit)} | winner ${e.winner ?? '?'}`;
+  const selfLbl = multi ? sl.selfLabel : lblFor(per.self);
+  const banditLbl = multi ? sl.banditLabel : lblFor(per.bandit);
+  // v16.5.1: multi lobby readout — SELF K/D + winner (the bandit slot churns as the
+  // nearest-hostile ladder re-resolves; per-pilot K/D lives in the scoreboard).
+  let txt = multi
+    ? `t=${state.t.toFixed(1)}/${fmtDur(hdr.end_t)}s | MULTI (${(d.allTracks || []).length}p) | ` +
+      `${selfLbl} ${killsFor(per.self, raw ? raw.selfLabel : sl.selfLabel)} | winner ${d.ledger.winner ?? e.winner ?? '?'}`
+    : `t=${state.t.toFixed(1)}/${fmtDur(hdr.end_t)}s | ${seg ? seg.regime : '—'} | ` +
+      `${selfLbl} ${killsFor(per.self, realLbl(per.self))} vs ` +
+      `${banditLbl} ${killsFor(per.bandit, realLbl(per.bandit))} | winner ${e.winner ?? '?'}`;
   // Phase 6: "@{speed}x" while playing — read the active preset + play/pause label
   // from the DOM (controls.js is untouched; its `play` object is module-private)
   const pb = document.querySelector('#transport [aria-label="play/pause"]');
@@ -271,9 +309,13 @@ export function render() {
     // (+/-135deg yaw, -25/+85deg pitch); manual drag turns it off (controls.js).
     if (state.cockpitPadlock && state.data) {
       const per = getPerspective();
-      const D = lerpKf((state.data.keyframes || {})[per.bandit] || [], state.t);
+      // v16.5.3: padlock rides the ACM-LOCKED bandit (geometry.banditKey) —
+      // resolveBandit's nearest hostile could disagree with the radar lock and
+      // snap the view away from the locked target.
+      const bk = isMulti(state.data) ? geometry(state.data, state.t).banditKey : per.bandit;
+      const D = lerpKf((state.data.keyframes || {})[bk] || [], state.t);
       const S = lerpKf((state.data.keyframes || {})[per.self] || [], state.t);
-      if (D && D.pos && S && S.pos) {
+      if (bk && D && D.pos && S && S.pos) { // v16.5.2: null bandit -> no padlock target
         const b = camBasis({ dave: { quat: S.quat } }); // cockpit's authoritative basis
         const dl = [D.pos[0]-S.pos[0], D.pos[1]-S.pos[1], D.pos[2]-S.pos[2]];
         const dn = Math.hypot(...dl) || 1;

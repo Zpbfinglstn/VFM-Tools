@@ -21,7 +21,7 @@ if _UI not in sys.path:
 import debrief_json  # noqa: E402  (path setup must run first)
 
 DEFAULT_REPLAYS = '/workspace/Replays'
-DEFAULT_CACHE = os.path.join(_UI, '..', 'cache')   # upload layout: ../cache (generated, not bundled)
+DEFAULT_CACHE = os.path.join(_UI, 'cache')
 END_RE = re.compile(r'^Match ended: (.+?) wins!?$', re.I)
 KILL_RE = re.compile(r'^(.+?) killed (.+?) with (.+?)\.?$')
 

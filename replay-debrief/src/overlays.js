@@ -6,7 +6,7 @@
 // for node coverage; conePoints + its cross helper retired F2 step 0 (judge Issue 2,
 // architect ruling at 3272069 — cones gone per Dave, no F3/F4 reuse).
 import { project, lerpKf, fwd , tasToIas } from './render.js';
-import { sideLabels, rawSideLabels, getPerspective } from './perspective.js';
+import { sideLabels, rawSideLabels, getPerspective, trackByKey, isMulti, trackKfs, isTrackActive } from './perspective.js';
 import { SETTINGS } from './settings.js';
 import { geometry, GUN, viewBasis, projectRel } from './cockpit.js';
 import { readoutLine } from './energy.js';
@@ -74,7 +74,7 @@ export function ballisticPos(b, tau) {
           b.pos[2] + b.vel[2] * tau];
 }
 
-export function computeStops(bullets, hits, daveKfs, oppKfs, eids, labels) {
+export function computeStops(bullets, hits, daveKfs, oppKfs, eids, labels, multi) {
   // F2 collision layer — RULING e683b3a: data-driven hits from Damage events, no
   // geometric COLLIDE_M (falsified by measurement: confirmed-hit bullets' ballistic
   // paths pass 8.6-12.1 m from the victim at hit times while a non-hit passes within
@@ -90,15 +90,29 @@ export function computeStops(bullets, hits, daveKfs, oppKfs, eids, labels) {
   const used = new Set();
   for (const h of hits) {
     const th = h.t;
-    const victimKey = h.targetId === eids.dave ? 'dave' : 'opponent';
-    const attackerLabel = labels[victimKey === 'dave' ? 'opponent' : 'dave'];
-    const vkfs = victimKey === 'dave' ? daveKfs : oppKfs;
+    let attackerLabel, vkfs, victimLabel = null;
+    if (multi) {
+      // v16.5.3: furball resolution — the victim is the allTracks row with this
+      // eid (the 1v1 pair pinned tracks.opponent, which in r222 is MISSILE eid 6,
+      // not a jet); the attacker is ANY in-flight bullet not fired by the victim.
+      const vtr = (multi.allTracks || []).find(tr => tr.eid === h.targetId);
+      if (!vtr) continue;
+      victimLabel = vtr.label;
+      vkfs = multi.trackKfs ? multi.trackKfs(multi.data, vtr)
+                             : (multi.keyframes || {})[vtr.key] || [];
+    } else {
+      const victimKey = h.targetId === eids.dave ? 'dave' : 'opponent';
+      attackerLabel = labels[victimKey === 'dave' ? 'opponent' : 'dave'];
+      vkfs = victimKey === 'dave' ? daveKfs : oppKfs;
+    }
+    if (!vkfs || !vkfs.length) continue;
     const vp = lerpKf(vkfs, th).pos;
     let bestI = -1, bestD = Infinity;
     for (let i = 0; i < bullets.length; i++) {
       if (used.has(i)) continue;
       const b = bullets[i];
-      if (b.shooter !== attackerLabel) continue;
+      if (attackerLabel != null && b.shooter !== attackerLabel) continue;
+      if (multi && victimLabel != null && b.shooter === victimLabel) continue;
       const end = b.endT != null ? b.endT : b.t + life;
       if (b.t > th || end < th) continue; // not in flight at the hit time
       const p = ballisticPos(b, th - b.t);
@@ -108,7 +122,10 @@ export function computeStops(bullets, hits, daveKfs, oppKfs, eids, labels) {
     if (bestI >= 0) {
       used.add(bestI);
       const b = bullets[bestI];
-      stops[bestI] = { hitTau: th - b.t, impactPos: ballisticPos(b, th - b.t) };
+      // shooter rides the stop record — drawCockpitTracers attributes the green
+      // HIT X to the pilot who actually shot the target down (v16.5.3)
+      stops[bestI] = { hitTau: th - b.t, impactPos: ballisticPos(b, th - b.t),
+                       shooter: b.shooter };
     }
   }
   return stops;
@@ -133,9 +150,14 @@ function getStops(data) { // load-time, keyed off data identity (r157 850-bullet
   if (stopCache.data !== data || !stopCache.stops) {
     const kf = data.keyframes || {};
     const s = sides(data);
+    // v16.5.3: multi lobby — resolve victims against allTracks (eid-matched);
+    // the 1v1 pair pins to tracks.opponent, a missile track in furball replays.
+    const multi = isMulti(data)
+      ? { data, allTracks: data.allTracks || [], keyframes: kf, trackKfs }
+      : null;
     stopCache = { data,
       stops: computeStops(data.bullets, data.hits, kf.dave || [], kf.opponent || [],
-                          s.eids, s.labels) };
+                          s.eids, s.labels, multi) };
   }
   return stopCache.stops;
 }
@@ -244,29 +266,42 @@ export function drawAll(ctx, data, t, cam, view) {
   const kf = data.keyframes || {};
   // F3c: SELF/BANDIT track keys + labels from the perspective module — readouts and
   // tracers color the chosen self blue, the bandit red (was hardcoded dave/opp).
-  const sl = sideLabels(data);
-  const dv = kf[sl.self] || [], op = kf[sl.bandit] || [];
-  if (!dv.length || !op.length) return;
-  const g = geometry(data, t); // cockpit.js — rng/da/gunOn + pos/quat, single source
+  const sl = sideLabels(data, t); // v16.5: multi-aircraft bandit = nearest hostile at t
+  const multi = isMulti(data);
+  const dv = kf[sl.self] || [], op = sl.bandit ? (kf[sl.bandit] || []) : [];
+  if (!multi && (!dv.length || !op.length)) return;
   const hook = { tracers: 0, lift: 0, nose: 0, readouts: 0, esOn: false };
   const tr = SETTINGS.tracers
-    ? drawTracers(ctx, cam, t, data, rawSideLabels(data).selfLabel, w, h) // v9 §3.3: raw shooter label — orbit tracer colors stay accurate under anonymizeNames
+    ? drawTracers(ctx, cam, t, data, rawSideLabels(data, t).selfLabel, w, h) // v9 §3.3: raw shooter label — orbit tracer colors stay accurate under anonymizeNames
     : { flying: 0, flashes: 0, ball: [], spawn: [], flashPts: [], impact: [], stopped: 0 };
   hook.tracers = tr.flying;
   if (typeof window !== 'undefined') window.__vfmTracers = tr; // F2 hook (spec)
-  if (SETTINGS.noseVector) { // F1: attitude-forward to screen edge — ON by default
-    vectorLine(ctx, cam, g.dave.pos, fwd(g.dave.quat), '#f0883e', w, h);
-    vectorLine(ctx, cam, g.opp.pos, fwd(g.opp.quat), '#f0883e', w, h);
-    hook.nose = 2;
+  // v16.5.2 §D: readouts + nose/lift vectors for EVERY active jet in a multi lobby
+  // (team-colored: friendly blue, hostile red); the 1v1 pair path is unchanged.
+  const targets = multi
+    ? (data.allTracks || []).map(trObj => {
+        const kfs = trackKfs(data, trObj);
+        if (!kfs.length || !isTrackActive(data, trObj, kfs, t)) return null;
+        const isSelf = trObj.key === sl.self;
+        const friendly = trObj.team != null && sl.selfTeam != null
+          ? String(trObj.team) === String(sl.selfTeam) : isSelf;
+        return { kfs, color: (isSelf || friendly) ? '#44aaff' : '#ff6666' };
+      }).filter(Boolean)
+    : [{ kfs: dv, color: '#44aaff' }, { kfs: op, color: '#ff6666' }];
+  const wantReadout = SETTINGS.speedReadout || SETTINGS.aoaReadout
+                   || SETTINGS.altReadout || SETTINGS.energyReadout;
+  for (const tgt of targets) {
+    const st = lerpKf(tgt.kfs, t);
+    if (SETTINGS.noseVector) { // F1: attitude-forward to screen edge
+      vectorLine(ctx, cam, st.pos, fwd(st.quat), '#f0883e', w, h);
+      hook.nose++;
+    }
+    if (SETTINGS.liftVector) { // F1: q-rotated up-axis to screen edge
+      vectorLine(ctx, cam, st.pos, rotQ(st.quat, [0, 1, 0]), '#39c5cf', w, h);
+      hook.lift++;
+    }
+    if (wantReadout) hook.readouts += readout(ctx, cam, tgt.kfs, t, tgt.color, w, h);
   }
-  if (SETTINGS.liftVector) { // F1: q-rotated up-axis to screen edge — OFF by default
-    vectorLine(ctx, cam, g.dave.pos, rotQ(g.dave.quat, [0, 1, 0]), '#39c5cf', w, h);
-    vectorLine(ctx, cam, g.opp.pos, rotQ(g.opp.quat, [0, 1, 0]), '#39c5cf', w, h);
-    hook.lift = 2;
-  }
-  if (SETTINGS.speedReadout || SETTINGS.aoaReadout || SETTINGS.altReadout || SETTINGS.energyReadout)
-    hook.readouts = readout(ctx, cam, dv, t, '#44aaff', w, h)
-                  + readout(ctx, cam, op, t, '#ff6666', w, h);
   hook.esOn = !!SETTINGS.energyReadout;
   if (typeof window !== 'undefined') window.__vfmOverlays = hook;
 }
@@ -334,16 +369,29 @@ export function drawCockpitTracers(ctx, data, t, g, view, vo) {
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
   }
   // hit markers: 0.45 s feedback window on Damage events
-  const selfEid = ((data.tracks || {})[per.self] || {}).eid ?? (data.eids || {})[per.self];
+  // v16.5.1: allTracks rows carry the eid — keyframes['p0'] has no tracks entry,
+  // so hit markers never fired on the self jet in multi-aircraft lobbies.
+  const selfTr = trackByKey(data, per.self);
+  const selfEid = (selfTr && selfTr.eid != null) ? selfTr.eid : (((data.tracks || {})[per.self] || {}).eid ?? (data.eids || {})[per.self]);
+  // v16.5.3: green HIT X only when SELF shot the target down — any hostile kill
+  // used to light it up (r222 @32.8s: Pilot 3 kills Pilot 2, Pilot 1 got a false
+  // HIT). Attribution rides the stop record (shooter); hitTaken stays eid-keyed.
   let hitLanded = false, hitTaken = 0;
+  for (let i = 0; i < bullets.length; i++) {
+    const st = stops[i];
+    if (!st) continue;
+    const age = t - (bullets[i].t + st.hitTau); // this stop's hit instant
+    if (age < 0 || age > 0.45) continue;
+    if (st.shooter === raw.selfLabel) hitLanded = true;
+  }
   for (const h of data.hits || []) {
     const age = t - h.t;
     if (age < 0 || age > 0.45) continue;
-    if (h.targetId !== selfEid) hitLanded = true; else hitTaken++;
+    if (h.targetId === selfEid) hitTaken++;
   }
   if (hitLanded) {                          // green/gold × confirm (+ HIT pill)
-    const rel = vsub(g.opp.pos, eye);
-    const p = projectRel(b, view, rel);
+    // v16.5.2 §D: g.opp is null when every hostile is down (ownship-only geometry)
+    const p = g.opp ? projectRel(b, view, vsub(g.opp.pos, eye)) : { depth: 0 };
     const on = p.depth > 1.5;
     const cx = on ? p.x : view.w / 2, cy = on ? p.y : view.h / 2;
     ctx.strokeStyle = '#7ee787'; ctx.lineWidth = 2;

@@ -44,17 +44,15 @@ def test_no_data_tags(artifact):
     for t in re.findall(r'<script type="application/json" id="vfm-data-\d+">([\s\S]*?)</script>', html):
         body = t.replace('<\\/', '</')
         assert 'Pilot 1' in body, 'bundle not sanitized'
-        # public copy: real callsign literals removed (they leaked pilot names in the
-        # dev copy). Drop one name per line into tests/real_names.txt (gitignored,
-        # never committed) to make this gate bite locally.
-        _rn = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'real_names.txt')
-        reals = [l.strip() for l in open(_rn) if l.strip()] if os.path.exists(_rn) else ['__no_real_names_committed__']
-        for real in reals:
+        for real in ('Zoro-pki', 'BOT-Leesa', 'BOT-Ira', 'Dave'):
             assert real not in body, f'real name leaked into bundle: {real}'
 
 
 def test_size_bound(artifact):
-    assert os.path.getsize(artifact[0]) < 1_000_000  # modules + upload + 3-replay demo bundle
+    # modules + upload + 4-replay demo bundle; v16.5: Demo 04 (replay157) is a
+    # 4:48 multiplayer lobby — 6 aircraft keyframes at full 4.6 Hz + 11 missiles
+    # push the bundle to ~1.15 MB (fidelity kept; no decimation).
+    assert os.path.getsize(artifact[0]) < 1_250_000
 
 
 def test_bootstrap_present(artifact):

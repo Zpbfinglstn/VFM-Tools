@@ -15,7 +15,8 @@ export const SETTINGS = {
   energyGraph: typeof window === 'undefined' ? true : window.innerWidth > 800,
   tracers: true,       // bullet streaks, shooter-colored, recency alpha
   liftVector: false,   // q-rotated up-axis line from the icon (F1: to screen edge)
-  noseVector: true,    // F1: attitude-forward vector to screen edge — ON by default
+  noseVector: false,   // v16.5.1: OFF by default (Dave: distracting orange line); opt-in via Visuals
+  cameraFocus: 'self', // v16.5.1: 'self' (selected player) | 'midpoint' (between self & bandit)
   trailDistFt: 10000,  // v16.3 §5: trailing ribbon distance behind the jet (ft); 0=off, 30000=full
   gunFunnel: true,     // v4: dynamic EEGS gun funnel in cockpit view
   offBoresightRings: false, // v9 §1.2: opt-in 10/20/30deg nose-anchored rings

@@ -6,7 +6,7 @@
 // Display numbers in strict aviation units (kt / ft / deg / deg-s); engine internals stay SI.
 import { geometry } from './cockpit.js';
 import { lerpKf, tasToIas } from './render.js';
-import { getPerspective } from './perspective.js';
+import { getPerspective, rawSideLabels } from './perspective.js';
 
 export const KT = 0.5144;          // m/s -> kt
 export const FT = 3.28084;         // m -> ft
@@ -474,16 +474,30 @@ export function telemetryRows(c) {
     ? (L.selfSpdKt >= L.peakKt * 0.85 ? 'in corner band'
        : `${fmt(Math.round(L.peakKt * 0.85))} kt slow for rate`) : '';
   const sgn = (v, d = 0, u = '') => (v == null ? '—' : `${v >= 0 ? '+' : '-'}${fmt(Math.abs(v), d)}${u}`);
+  // v16.5.1 (Discord feedback): structured color parts (row[3] = [[color, text], ...])
+  // so gridPanel color-codes YOU (#44aaff blue) vs BANDIT (#ff6666 red) on every
+  // aircraft-specific metric; Energy/Ps deltas go green/red on threshold.
+  const esCol = L.esDeltaFt >= 150 ? '#3fb950' : L.esDeltaFt <= -150 ? '#f85149' : '#cfe0f5';
+  const psCol = L.selfPsFps >= 10 ? '#3fb950' : L.selfPsFps <= -10 ? '#f85149' : '#8fa3bf';
   return [
-    ['Speed', `${fmt(L.selfSpdKt)} kt IAS · M ${L.selfMach != null ? L.selfMach.toFixed(2) : '—'}`, corner],
-    ['Altitude', `${fmt(L.selfAltFt)} ft`, ''],
+    ['Speed', `${fmt(L.selfSpdKt)} kt IAS · M ${L.selfMach != null ? L.selfMach.toFixed(2) : '—'}`, corner,
+      [['#44aaff', `${fmt(L.selfSpdKt)} kt`], ['#cfe0f5', ` IAS · M ${L.selfMach != null ? L.selfMach.toFixed(2) : '—'}`]]],
+    ['Altitude', `${fmt(L.selfAltFt)} ft`, '',
+      [['#44aaff', `${fmt(L.selfAltFt)} ft`]]],
     ['Distance', `${fmt(L.rngFt)} ft`, `${sgn(L.closureKt)} kt ${L.closureKt >= 0 ? 'closing' : 'opening'}`],
-    ['Turn Rate', `${fmt(L.selfTurnRate, 1)} vs ${fmt(L.oppTurnRate, 1)} °/s`, ''],
+    ['Turn Rate', `${fmt(L.selfTurnRate, 1)} vs ${fmt(L.oppTurnRate, 1)} °/s`, '',
+      [['#44aaff', fmt(L.selfTurnRate, 1)], ['#8fa3bf', ' vs '], ['#ff6666', fmt(L.oppTurnRate, 1)], ['#8fa3bf', ' °/s']]],
     ['Turn Radius', L.selfRadiusFt != null && L.oppRadiusFt != null
-      ? `${fmt(L.selfRadiusFt)} vs ${fmt(L.oppRadiusFt)} ft` : '—', 'R = v/ω — tighter wins 1-circle'],
-    ['Load / AoA', `${fmt(L.selfG, 1)} G · ${fmt(L.selfAoaDeg, 1)}° α`, ''],
-    ['Energy vs. Bandit', `${sgn(L.esDeltaFt)} ft · ${sgn(L.selfPsFps)} ft/s ${L.selfPsFps >= 0 ? 'gaining' : 'bleeding'}`, ''],
-    ['Nose / Aspect', `ATA ${fmt(L.ataDeg)}° · Bandit AA ${fmt(L.aaDeg)}°${aaLabel ? ' ' + aaLabel : ''}`, ''],
+      ? `${fmt(L.selfRadiusFt)} vs ${fmt(L.oppRadiusFt)} ft` : '—', 'R = v/ω — tighter wins 1-circle',
+      L.selfRadiusFt != null && L.oppRadiusFt != null
+        ? [['#44aaff', fmt(L.selfRadiusFt)], ['#8fa3bf', ' vs '], ['#ff6666', fmt(L.oppRadiusFt)], ['#8fa3bf', ' ft']]
+        : null],
+    ['Load / AoA', `${fmt(L.selfG, 1)} G · ${fmt(L.selfAoaDeg, 1)}° α`, '',
+      [['#44aaff', `${fmt(L.selfG, 1)} G · ${fmt(L.selfAoaDeg, 1)}° α`]]],
+    ['Energy vs. Bandit', `${sgn(L.esDeltaFt)} ft · ${sgn(L.selfPsFps)} ft/s ${L.selfPsFps >= 0 ? 'gaining' : 'bleeding'}`, '',
+      [[esCol, `${sgn(L.esDeltaFt)} ft`], ['#8fa3bf', ' · '], [psCol, `${sgn(L.selfPsFps)} ft/s ${L.selfPsFps >= 0 ? 'gaining' : 'bleeding'}`]]],
+    ['Nose / Aspect', `ATA ${fmt(L.ataDeg)}° · Bandit AA ${fmt(L.aaDeg)}°${aaLabel ? ' ' + aaLabel : ''}`, '',
+      [['#44aaff', `ATA ${fmt(L.ataDeg)}°`], ['#8fa3bf', ' · '], ['#ff6666', `Bandit AA ${fmt(L.aaDeg)}°`], ['#8fa3bf', aaLabel ? ` ${aaLabel}` : '']]],
   ];
 }
 
@@ -668,6 +682,58 @@ export function advantageMeter(seg, live) {
   return { priority: 4, severity: score >= 0.18 ? 'ok' : score <= -0.18 ? 'error' : 'warn',
     score, status: score >= 0.18 ? 'ENERGY ADVANTAGE' : score <= -0.18 ? 'ENERGY DEFICIT' : 'ENERGY EVEN',
     reason: `${live.esDeltaFt >= 0 ? '+' : '-'}${fmt(Math.abs(live.esDeltaFt))} ft Es · ${live.selfPsFps >= 0 ? '+' : '-'}${fmt(Math.abs(live.selfPsFps))} ft/s ${live.selfPsFps >= 0 ? 'gaining' : 'bleeding'}.` };
+}
+
+// ---------------------------------------------------------------- v16.4.5 outcome
+// Post-kill tail: recordings keep rolling 12-13 s past the lethal kill (228/247
+// corpus replays); segmentReplay stops at the kill, so segIndexAt holds the last
+// combat segment and the panel would coach a corpse. Announce the outcome instead.
+export function outcomeAt(data, t, persp) {
+  if (!data || t == null) return null;
+  if (data._oneVOne === false) return null; // v16.5: no 1v1 duel outcome in a lobby
+  const norm = s => String(s == null ? '' : s).trim().toLowerCase();
+  // v16.4.6: rawSideLabels resolves the ACTIVE perspective to real ledger labels.
+  // getPerspective() returns track keys ('dave'/'opponent') — comparing those against
+  // gun_kills killer/victim only ever matched by callsign coincidence; the
+  // anonymized bundle ('Pilot 1'/'Pilot 2') needs the resolved labels.
+  const raw = typeof rawSideLabels === 'function' ? rawSideLabels(data) : null;
+  const selfLbl = norm(raw && raw.selfLabel) || norm(persp && (persp.selfLabel || persp.self)) || 'dave';
+  const banditLbl = norm(raw && raw.banditLabel) || norm(persp && (persp.banditLabel || persp.bandit)) || 'opponent';
+  const segs = (data.timeline || {}).segments || [];
+  const led = data.ledger || {};
+  const gks = (led.gun_kills || []).slice().sort((a, b) => a.t - b.t);
+  let k = null;
+  for (const g of gks) if (t >= g.t) k = g;
+  if (k) {
+    const nextSeg = segs.find(s => s.start > k.t + 0.5);
+    if (nextSeg && t >= nextSeg.start) return null;   // new round began — resume live coaching
+    let selfWon = null;
+    if (norm(k.killer) === selfLbl || norm(k.victim) === banditLbl) selfWon = true;
+    else if (norm(k.victim) === selfLbl || norm(k.killer) === banditLbl) selfWon = false;
+    if (selfWon == null) return null;   // third-party kill — not this duel's outcome
+    return { won: selfWon, isFinal: !nextSeg, method: k.method || 'Gun', killT: k.t };
+  }
+  // CFIT fallback (18 corpus replays: deaths > 0, empty gun_kills): resolve from
+  // ledger kills/deaths, then the Alpha/Bravo team string as a last resort.
+  if (segs.length && t > segs[segs.length - 1].end + 0.5) {
+    const players = led.players || {};
+    const plist = Array.isArray(players) ? players : Object.values(players);
+    const findP = lbl => plist.find(p => norm(p.name) === lbl);
+    const ps = findP(selfLbl), pb = findP(banditLbl);
+    let selfWon = null;
+    if (ps && pb) {
+      if ((ps.kills || 0) !== (pb.kills || 0)) selfWon = (ps.kills || 0) > (pb.kills || 0);
+      else if ((ps.deaths || 0) !== (pb.deaths || 0)) selfWon = (ps.deaths || 0) < (pb.deaths || 0);
+    }
+    if (selfWon == null && (led.winner === 'Alpha' || led.winner === 'Bravo')) {
+      const team = led.winner === 'Alpha' ? 0 : 1;
+      if (ps && ps.team === team) selfWon = true;
+      else if (pb && pb.team === team) selfWon = false;
+    }
+    if (selfWon == null) return null;
+    return { won: selfWon, isFinal: true, method: 'Crash', killT: segs[segs.length - 1].end };
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- transition prose

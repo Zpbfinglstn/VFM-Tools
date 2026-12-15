@@ -7,8 +7,8 @@
 // v12 §2.1: render re-centers #scene when the mobile split-screen Coach opens
 import { state, render } from './app.js';
 import { GLOSSARY } from './help.js';
-import { regimePlain, goalFor, cards, telemetryRows, transitionProse, closureAt, liveState, advantageMeter, KT, FT } from './coach.js';
-import { getPerspective, sideLabels, rawSideLabels } from './perspective.js';
+import { regimePlain, goalFor, cards, telemetryRows, transitionProse, closureAt, liveState, advantageMeter, outcomeAt, KT, FT } from './coach.js';
+import { getPerspective, sideLabels, rawSideLabels, isMulti } from './perspective.js';
 
 const $ = id => document.getElementById(id);
 
@@ -27,7 +27,9 @@ const REGIME_COLORS = {
 };
 const REGIME_GRAY = '#6e7681';
 export function colorFor(label) { return REGIME_COLORS[label] || REGIME_GRAY; }
-const POSTURE_COLORS = [['OFFENSE', '#3fb950'], ['DEFENSE', '#f85149'],
+const POSTURE_COLORS = [['VICTORY', '#3fb950'], ['ROUND WON', '#3fb950'],
+                        ['DEFEAT', '#f85149'], ['ROUND LOST', '#f85149'],
+                        ['OFFENSE', '#3fb950'], ['DEFENSE', '#f85149'],
                         ['MUTUAL', '#d29922'], ['NEUTRAL', '#8b949e']];
 
 let panel = null, docBtn = null, visible = true;
@@ -80,10 +82,21 @@ function gridPanel(ctx) {
                  // v8 §3.3 live grid labels carry the same glossary tooltips
                  'Distance': GLOSSARY.RNG, 'Turn Rate': GLOSSARY.TURN,
                  'Nose / Aspect': GLOSSARY.ATA };
-  for (const [label, value, hint] of telemetryRows(ctx)) {
+  for (const [label, value, hint, parts] of telemetryRows(ctx)) {
     const line = document.createElement('div'); line.className = 'doc-gridrow';
     const l = document.createElement('span'); l.className = 'doc-gridlabel'; l.textContent = label;
-    const v = document.createElement('span'); v.className = 'doc-gridvalue'; v.textContent = value;
+    const v = document.createElement('span'); v.className = 'doc-gridvalue';
+    if (Array.isArray(parts) && parts.length) {
+      // v16.5.1: color-coded parts — self blue, bandit red, deltas green/red
+      for (const [col, txt] of parts) {
+        const sp = document.createElement('span');
+        if (col) sp.style.color = col;
+        sp.textContent = txt;
+        v.appendChild(sp);
+      }
+    } else {
+      v.textContent = value;
+    }
     if (tips[label]) v.title = tips[label];   // glossary tooltips (CDP help-overlay hook)
     line.appendChild(l); line.appendChild(v);
     if (hint) { const h = document.createElement('span'); h.className = 'doc-gridhint'; h.textContent = hint; line.appendChild(h); }
@@ -143,20 +156,93 @@ export function segIndexAt(segs, t) {
   return best;
 }
 
+
+// ---- v16.5 (Gemini spec §5): lobby scoreboard + kill feed -------------------
+// Multi-aircraft replays carry no 1v1 doctrine; the Coach panel and the Lessons
+// overlay both render these instead. Kill-feed rows jump to killT - 3 s.
+export function buildLobbyBoard(data, selfLabel) {
+  const led = (data && data.ledger) || {};
+  const players = led.players || {};
+  const rows = Object.entries(players).map(([name, p]) => ({
+    name, kills: (p && p.kills) || 0, deaths: (p && p.deaths) || 0,
+    team: (p && p.team) || '—', vehicle: (p && p.vehicle) || '—' }));
+  rows.sort((a, b) => b.kills - a.kills || a.name.localeCompare(b.name));
+  const box = document.createElement('div');
+  box.className = 'doc-lobby';
+  box.appendChild(el('div', 'doc-lobby-h', `LOBBY SCOREBOARD — ${rows.length} pilots`));
+  const tbl = document.createElement('table');
+  tbl.className = 'doc-score';
+  const hr = document.createElement('tr');
+  for (const h of ['Pilot', 'Team', 'Jet', 'K', 'D']) {
+    const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
+  }
+  tbl.appendChild(hr);
+  const selfL = String(selfLabel || '').trim().toLowerCase();
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    if (String(r.name).trim().toLowerCase() === selfL) tr.className = 'doc-score-self';
+    for (const v of [r.name, r.team, r.vehicle, r.kills, r.deaths]) {
+      const td = document.createElement('td'); td.textContent = String(v); tr.appendChild(td);
+    }
+    tbl.appendChild(tr);
+  }
+  box.appendChild(tbl);
+  return box;
+}
+
+export function buildKillFeed(data, selfLabel, onJump) {
+  const gks = (((data || {}).ledger || {}).gun_kills || []).slice().sort((a, b) => a.t - b.t);
+  const box = document.createElement('div');
+  box.className = 'doc-lobby';
+  box.appendChild(el('div', 'doc-lobby-h', `KILL FEED — ${gks.length} (click: jump, −3s)`));
+  const selfL = String(selfLabel || '').trim().toLowerCase();
+  for (const gk of gks) {
+    const row = document.createElement('div');
+    row.className = 'doc-kill';
+    const killer = String(gk.killer == null ? '?' : gk.killer);
+    const victim = String(gk.victim == null ? '?' : gk.victim);
+    const selfKill = killer.trim().toLowerCase() === selfL;
+    const selfVictim = victim.trim().toLowerCase() === selfL;
+    row.style.color = selfKill ? '#d4a72c' : (selfVictim ? '#f85149' : '#cfe0f5');
+    row.textContent = `[${gk.t.toFixed(1)}s] ${killer} \u2192 ${victim}` +
+      (gk.method ? ` (${gk.method})` : '');
+    row.addEventListener('click', () => { if (onJump) onJump(gk.t); });
+    box.appendChild(row);
+  }
+  if (!gks.length) box.appendChild(el('div', 'doc-card-none', 'No gun kills recorded.'));
+  return box;
+}
+
 export function updatePanel() {
   if (!panel || !visible || !state.data) return;
+  const outcome = outcomeAt(state.data, state.t);   // v16.4.5: post-kill outcome state
   {
     const segs0 = state.data.timeline.segments || [];
     const i0 = segIndexAt(segs0, state.t);   // v16.4.2: gap-safe throttle key
     const trs0 = (state.data.timeline.transitions || []).filter(tr => tr.t <= state.t);
     // v8 §1.2: perspective.self in the key — a View-as flip rebuilds the panel at once
     // (was: Coach/Lessons stuck on the previous pilot until the segment changed).
-    const key = `${state.replayName}|${i0}|${trs0.length ? trs0[trs0.length - 1].t : -1}|${getPerspective().self}`;
+    const key = `${state.replayName}|${i0}|${trs0.length ? trs0[trs0.length - 1].t : -1}|${getPerspective().self}|${outcome ? (outcome.won ? 'W' : 'L') : ''}`;
     const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     if (key === lastPanelKey && now - lastPanelAt < 200) return; // v8: ~5 Hz live telemetry
     lastPanelKey = key; lastPanelAt = now;
   }
   panel.textContent = '';
+  // v16.5: multi-aircraft lobby — scoreboard + kill feed replace the 1v1 doctrine
+  if (isMulti(state.data) || state.data._oneVOne === false) {
+    const raw = rawSideLabels(state.data, state.t);
+    const head = el('div', 'doc-head', 'MULTI-AIRCRAFT LOBBY \u2014 no 1v1 doctrine');
+    const xBtn = document.createElement('button');
+    xBtn.className = 'doc-x'; xBtn.textContent = '\u00d7';
+    xBtn.setAttribute('aria-label', 'close coach panel');
+    xBtn.addEventListener('click', togglePanel);
+    head.appendChild(xBtn);
+    panel.appendChild(head);
+    panel.appendChild(buildLobbyBoard(state.data, raw.selfLabel));
+    panel.appendChild(buildKillFeed(state.data, raw.selfLabel,
+      t => { state.t = Math.max(0, t - 3); render(); }));
+    return;
+  }
   const segs = state.data.timeline.segments || [];
   if (!segs.length) { // E1: raw-.vrb upload carries no engine timeline — doctrine suppressed
     panel.appendChild(el('div', 'doc-head',
@@ -169,7 +255,8 @@ export function updatePanel() {
   const ctx = coachCtx(seg, live);
   const head = el('div', 'doc-head',
     `segment ${i + 1}/${segs.length}  [${seg.start.toFixed(1)}-${seg.end.toFixed(1)}s]  ` +
-    `${regimePlain(seg.regime)}${seg.plane && seg.plane !== 'Horizontal' ? ' \u00b7 ' + seg.plane : ''}`);
+    `${regimePlain(seg.regime)}${seg.plane && seg.plane !== 'Horizontal' ? ' \u00b7 ' + seg.plane : ''}` +
+    (outcome ? ` \u00b7 ${outcome.isFinal ? 'FIGHT OVER' : 'ROUND OVER'}` : ''));
   const xBtn = document.createElement('button'); // v6 §1: explicit × (drawer can swallow toggles)
   xBtn.className = 'doc-x'; xBtn.textContent = '\u00d7';
   xBtn.setAttribute('aria-label', 'close coach panel');
@@ -191,16 +278,29 @@ export function updatePanel() {
   // v16.4 §1 (Gemini): LIVE posture from playhead angles — the segment average froze
   // NEUTRAL through 255's whole mid-shot press (t=21-28s) and 257's kill segment.
   // Falls back to the cached segment posture only when no live state exists.
-  const livePosture = live
+  const outcomePosture = outcome
+    ? (outcome.won ? (outcome.isFinal ? 'VICTORY \u2014 bandit down; fight over' : 'ROUND WON \u2014 bandit down; resetting')
+       : (outcome.isFinal ? 'DEFEAT \u2014 aircraft lost; fight over' : 'ROUND LOST \u2014 aircraft lost; resetting'))
+    : null;
+  const livePosture = outcomePosture || (live
     ? (live.ataDeg < 40 && live.banditAtaDeg >= 45 ? 'OFFENSE \u2014 nose on bandit; press the attack'
       : live.banditAtaDeg < 40 && live.ataDeg >= 45 ? 'DEFENSE \u2014 he has the solution on you; break / jink out of his plane'
       : live.ataDeg < 40 && live.banditAtaDeg < 40 ? 'MUTUAL \u2014 both tracking; first valid solution wins'
       : 'NEUTRAL \u2014 neither tracking; work angles or energy')
-    : (seg.posture || '(no posture)');
+    : (seg.posture || '(no posture)'));
   panel.appendChild(el('div', 'doc-posture', livePosture, postureColor(livePosture)));
   // v9 §3.2: priority-ladder advantage meter — dwell/hysteresis, ONE threshold
   // (±0.18) for text + bar color, center-out tug-of-war bar.
-  const advRaw = advantageMeter(seg, live);
+  // v16.4.5: priority-0 outcome bypasses the ladder — 0 < any priority, zero dwell lag.
+  const advRaw = outcome
+    ? (outcome.won
+        ? { priority: 0, severity: 'ok', score: 1.0,
+            status: outcome.isFinal ? (outcome.method === 'Crash' ? 'VICTORY — BANDIT CRASHED' : 'VICTORY — BANDIT SPLASHED') : 'ROUND WON — BANDIT SPLASHED',
+            reason: `${outcome.method === 'Crash' ? 'Bandit impacted terrain' : 'Lethal gun kill'} at ${outcome.killT.toFixed(1)}s.` }
+        : { priority: 0, severity: 'error', score: -1.0,
+            status: outcome.isFinal ? (outcome.method === 'Crash' ? 'DEFEAT — HIT THE DECK' : 'DEFEAT — SHOT DOWN') : 'ROUND LOST — SHOT DOWN',
+            reason: `${outcome.method === 'Crash' ? 'Terrain impact' : 'Shot down by bandit'} at ${outcome.killT.toFixed(1)}s.` })
+    : advantageMeter(seg, live);
   const adv = dwellAdv(advRaw);
   if (adv) {
     const col = adv.score >= 0.18 ? '#3fb950' : adv.score <= -0.18 ? '#f85149' : '#d29922';
@@ -258,6 +358,20 @@ export function drawBands(ctx, w, h, data) {
   const tl = data && data.timeline;
   if (!tl) return;
   const endT = tl.header.end_t || 1;
+  // v16.5: multi-aircraft — neutral bar + kill ticks (red = any kill, gold =
+  // SELF kill); the regime bands below have nothing to draw (segments stay []).
+  if (isMulti(data) || data._oneVOne === false) {
+    ctx.fillStyle = '#16203a';
+    ctx.fillRect(0, 0, w, h);
+    const selfL = String(rawSideLabels(data).selfLabel || '').trim().toLowerCase();
+    for (const gk of ((data.ledger || {}).gun_kills || [])) {
+      const x = (gk.t / endT) * w;
+      ctx.fillStyle = String(gk.killer || '').trim().toLowerCase() === selfL
+        ? '#d4a72c' : '#f85149';
+      ctx.fillRect(Math.max(0, x - 1), 0, 2, h);
+    }
+    return;
+  }
   for (const s of tl.segments || []) {
     ctx.fillStyle = colorFor(s.regime);
     const x0 = (s.start / endT) * w;
@@ -329,10 +443,11 @@ function togglePanel() {
 
 function injectPanel() {
   const style = document.createElement('style');
-  style.textContent = `#docpanel { position: fixed; top: 3rem; right: 0; width: 22rem;
+  style.textContent = `#docpanel { position: fixed; top: 3rem; right: 0; width: min(27rem, 44vw);
       max-height: 85vh; overflow-y: auto; pointer-events: auto; z-index: 5;
-      background: rgba(11,16,32,0.88); border-left: 1px solid #22334f;
-      padding: 0.6rem 0.8rem; font-size: 0.85rem; line-height: 1.45; }
+      background: rgba(11,16,32,0.90); border-left: 1px solid #22334f;
+      padding: 0.75rem 0.95rem; font-size: 0.86rem; line-height: 1.45;
+      font-variant-numeric: tabular-nums; }
     #docpanel .doc-head { font-weight: 600; margin-bottom: 0.4rem; display: flex;
       justify-content: space-between; align-items: center; position: sticky; top: 0;
       background: rgba(11,16,32,0.98); z-index: 2; }
@@ -363,6 +478,16 @@ function injectPanel() {
     #docpanel .doc-verdict { margin: 0.2rem 0 0.2rem 0.5rem; font-style: italic; }
     #docpanel .deemph { color: #8b949e; font-style: italic; }
     #docpanel .doc-tag { margin: 0.2rem 0 0.2rem 0.5rem; color: #8b949e; font-size: 0.78rem; }
+    #docpanel .doc-lobby-h { font-size: 0.66rem; letter-spacing: 0.08em; color: #8fa3bf;
+      margin: 0.5rem 0 0.25rem; font-weight: 700; }
+    #docpanel .doc-score { border-collapse: collapse; width: 100%; font-size: 0.78rem; }
+    #docpanel .doc-score th { text-align: left; color: #6e7681; font-weight: 600;
+      padding: 0.1rem 0.3rem; border-bottom: 1px solid #22334f; }
+    #docpanel .doc-score td { padding: 0.14rem 0.3rem; border-bottom: 1px solid #16203a; }
+    #docpanel .doc-score-self td { background: rgba(68,170,255,0.10); color: #fff; }
+    #docpanel .doc-kill { padding: 0.12rem 0 0.12rem 0.4rem; border-left: 2px solid #22334f;
+      cursor: pointer; font-size: 0.78rem; }
+    #docpanel .doc-kill:hover { background: rgba(248,81,73,0.10); }
     #docpanel .doc-goal-h { margin: 0.2rem 0 0.1rem; color: #79c0ff; }
     #docpanel .doc-goal-g { margin: 0 0 0.5rem; opacity: 0.9; }
     #docpanel .doc-card { margin: 0.4rem 0; padding: 0.35rem 0.5rem; border-left: 3px solid #22334f; background: rgba(22,30,50,0.55); border-radius: 0 4px 4px 0; }
@@ -375,10 +500,11 @@ function injectPanel() {
     #docpanel .doc-card-try { margin: 0.15rem 0; }
     #docpanel .doc-card-ref { text-align: right; font-size: 0.72rem; color: #8b949e; font-style: italic; }
     #docpanel .doc-card-none { opacity: 0.6; margin: 0.35rem 0; }
-    #docpanel .doc-gridrow { display: flex; gap: 0.5rem; margin: 0.12rem 0; }
-    #docpanel .doc-gridlabel { flex: 0 0 12.5rem; opacity: 0.75; }
-    #docpanel .doc-gridvalue { font-weight: 600; }
-    #docpanel .doc-gridhint { opacity: 0.7; font-size: 0.78rem; align-self: center; }
+    #docpanel .doc-gridrow { display: grid; grid-template-columns: 9.2rem 1fr; column-gap: 0.6rem;
+      align-items: baseline; padding: 0.16rem 0; border-bottom: 1px solid rgba(34,51,79,0.35); }
+    #docpanel .doc-gridlabel { opacity: 0.78; white-space: nowrap; }
+    #docpanel .doc-gridvalue { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #docpanel .doc-gridhint { grid-column: 2; opacity: 0.68; font-size: 0.74rem; line-height: 1.3; }
     #docpanel .doc-cause-deemph summary { cursor: pointer; opacity: 0.7; margin-left: 0.5rem; }
     #topbar button.doc-active { background: #1f6feb; color: #fff; } /* v5: #controls gone */
     /* phase-6 polish: wrap, focus-visible, min touch targets */

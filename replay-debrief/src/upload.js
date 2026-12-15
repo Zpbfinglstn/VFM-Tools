@@ -6,8 +6,10 @@
 // analysis on raw-.vrb uploads (engine-computed annotations aren't available) with
 // a visible badge. A processed debrief (.json) imports at full fidelity.
 import { state, render, replayHooks, camDefaults } from './app.js';
-import { parseVrb, mergeVri, pickTracks, nearestAt } from './vrbparse.js';
+import { parseVrb, mergeVri, pickTracks, nearestAt, classifyAircraft, classifyProjectiles, inferShooter } from './vrbparse.js';
 import { computeAndAttach } from './doctrine-engine.js';
+import { getPerspective, setPerspective, isMulti, listPlayers } from './perspective.js';
+import { SETTINGS } from './settings.js';
 
 let screen = null, badge = null;
 
@@ -22,7 +24,7 @@ function el(tag, attrs, kids) {
 // populated ledger.gun_kills, so segmentReplay analysed tumbling wrecks past the
 // kill. Clusters = hits >4.0 s apart; lethal = gunfire within [t-3.0, t+0.1] AND a
 // track cut/teleport within 15 s or end-of-track; capped at total player deaths.
-function deriveGunKills(parsed, bullets, hits, ledger) {
+function deriveGunKills(parsed, bullets, hits, ledger, ids) {   // v16.4.5: ids = {daveEid, daveLabel, oppEid, oppLabel}
   const hs = (hits || []).slice().sort((a, b) => a.t - b.t);
   const clusters = [];
   for (const h of hs) {
@@ -58,7 +60,23 @@ function deriveGunKills(parsed, bullets, hits, ledger) {
   const lethal = clusters.filter(c => fired(c) && ((endByEid[c.targetId] != null ? endByEid[c.targetId] : endT) - c.lastT <= 15 || cutSoon(c.t)));
   const deaths = ((ledger && ledger.players) || []).reduce((a, p) => a + (p.deaths || 0), 0);
   const use = deaths > 0 ? lethal.slice(-deaths) : lethal;
-  return use.map(c => ({ t: c.t }));
+  // v16.4.5: killer/victim so raw .vrb uploads get identical outcome detection.
+  // v16.5: multi-aircraft — victim = any aircraft with that eid; killer = the
+  // bullet shooter in the firing window (null when attribution is null/absent).
+  if (ids && ids.eid2label) {
+    return use.map(c => {
+      const victim = ids.eid2label[c.targetId] != null ? ids.eid2label[c.targetId] : null;
+      let killer = null;
+      for (const b of (bullets || [])) {
+        if (b.t < c.t - 3.0 || b.t > c.t + 0.1) continue;
+        if (b.shooter != null && b.shooter !== victim) { killer = b.shooter; break; }
+      }
+      return { t: c.t, method: 'Gun', victim, killer };
+    });
+  }
+  return use.map(c => ({ t: c.t, method: 'Gun',
+    victim: c.targetId === ids.daveEid ? ids.daveLabel : (c.targetId === ids.oppEid ? ids.oppLabel : null),
+    killer: c.targetId === ids.daveEid ? ids.oppLabel : (c.targetId === ids.oppEid ? ids.daveLabel : null) }));
 }
 
 // parseVrb output -> the in-memory cache shape app.js renders. Raw-.vrb uploads
@@ -71,25 +89,74 @@ function toCacheShape(parsed, vri, name) {
   const [dave, opp] = pickTracks(parsed.tracks);
   const named = tr => (tr ? (tr.meta ? String(tr.meta[1]) : String(tr.eid)) : null);
   const kf = tr => (tr ? tr.kfs : []);
-  const times = [...kf(dave), ...kf(opp)].map(k => k[0]);
-  const endT = times.length ? Math.max(...times) : 0;
+  // v16.5: multi-aircraft classification — every labeled aircraft joins allTracks
+  // (keys: engine pair + 'p<eid>'); non-aircraft tracks split into missiles
+  // (>350 m/s) and flares (<=350 m/s) with launch-point shooter inference.
+  const aircraft = classifyAircraft(parsed.tracks);
+  const multi = aircraft.length > 2;
+  const teamOf = {};
+  for (const p of (vri && vri.players) || []) teamOf[String(p.name).toLowerCase()] = p.team;
+  const times0 = [...kf(dave), ...kf(opp)].map(k => k[0]);
+  const endT0 = times0.length ? Math.max(...times0) : 0;
+  let allTracks = null, missiles = null, flares = null, keyframes = null;
+  if (multi) {
+    allTracks = aircraft.map(tr => ({
+      key: tr === dave ? 'dave' : (tr === opp ? 'opponent' : 'p' + tr.eid),
+      eid: tr.eid, label: named(tr) || ('p' + tr.eid),
+      team: teamOf[String(named(tr) || '').toLowerCase()] != null
+        ? teamOf[String(named(tr)).toLowerCase()] : null,
+      kfs: tr.kfs }));
+    // v16.5: pair keyframes FIRST — camDefaults/__vfmJets/legend read
+    // keyframes.dave + keyframes.opponent (r157's regime opp is the stray
+    // '15' track, not a labeled player); aircraft keys merge over the pair.
+    keyframes = { dave: kf(dave), opponent: kf(opp) };
+    for (const t of allTracks) keyframes[t.key] = t.kfs;
+    const cls = classifyProjectiles(parsed.tracks);
+    missiles = cls.missiles.map(m => {
+      const s = inferShooter(m, aircraft);
+      return Object.assign({}, m, {
+        shooter: s ? s.label : null,
+        shooterTeam: s && teamOf[String(s.label).toLowerCase()] != null
+          ? teamOf[String(s.label).toLowerCase()] : null });
+    });
+    flares = cls.flares;
+  }
+  const times = allTracks
+    ? allTracks.reduce((a, t) => a.concat(t.kfs.map(k => k[0])), [])
+    : times0;
+  const endT = times.length ? Math.max(...times) : endT0;
   const bullets = parsed.events.filter(e => e.tidx === 3).map(e => {
     const dist = (tr, i) => (i < 0 ? Infinity
       : Math.hypot(e.pos[0] - tr.kfs[i][1], e.pos[1] - tr.kfs[i][2],
                    e.pos[2] - tr.kfs[i][3]));
-    const shooter = dave && opp
-      ? (dist(dave, nearestAt(dave.kfs, e.t)) <= dist(opp, nearestAt(opp.kfs, e.t))
-        ? named(dave) : named(opp))
-      : null;
+    let shooter = null;
+    if (multi) {
+      // v16.5: nearest AIRCRAFT within 100 m of the bullet at fire time, else null
+      // (8-ship lobbies make nearest-muzzle guessing worse than honest silence).
+      let best = null, bestD = Infinity;
+      for (const tr of aircraft) {
+        const d = dist(tr, nearestAt(tr.kfs, e.t));
+        if (d < bestD) { bestD = d; best = tr; }
+      }
+      shooter = best && bestD <= 100 ? named(best) : null;
+    } else {
+      shooter = dave && opp
+        ? (dist(dave, nearestAt(dave.kfs, e.t)) <= dist(opp, nearestAt(opp.kfs, e.t))
+          ? named(dave) : named(opp))
+        : null;
+    }
     return { pos: e.pos, vel: e.vel, t: e.t, shooter, endT: e.endT };
   });
   const hits = parsed.events.filter(e => e.tidx === 5)
     .map(e => ({ t: e.t, targetId: e.targetId }));  // F2: Damage events (ruling e683b3a)
   const ledger = mergeVri(parsed, vri);
+  const eid2label = {};
+  for (const tr of parsed.tracks || []) eid2label[tr.eid] = named(tr);
   return {
     name, schema: 1,
-    keyframes: { dave: kf(dave), opponent: kf(opp) },
+    keyframes: keyframes || { dave: kf(dave), opponent: kf(opp) },
     eids: { dave: dave ? dave.eid : null, opponent: opp ? opp.eid : null },
+    allTracks, missiles, flares,   // v16.5: null on 1v1 uploads (isMulti gates on them)
     timeline: {
       header: { end_t: endT, dave_label: named(dave) || 'SELF',
                 opp_label: named(opp) || 'BANDIT' },
@@ -97,7 +164,9 @@ function toCacheShape(parsed, vri, name) {
     },
     ledger: { players: ledger.players, kills_ledger: ledger.players.map(p => ({
       player: p.name, kills: p.kills, deaths: p.deaths })), winner: ledger.winner,
-      gun_kills: deriveGunKills(parsed, bullets, hits, ledger) },   // v16.4.3 §6
+      gun_kills: deriveGunKills(parsed, bullets, hits, ledger, multi
+        ? { eid2label }   // v16.5: multi attribution (victim = any aircraft eid)
+        : { daveEid: dave ? dave.eid : null, daveLabel: named(dave) || 'SELF', oppEid: opp ? opp.eid : null, oppLabel: named(opp) || 'BANDIT' }) },   // v16.4.3 §6 + v16.4.5 §3
     bullets,
     hits,
     _oneVOne: ledger.isOneVOne, _playerCount: ledger.playerCount,
@@ -157,7 +226,18 @@ function adopt(data) {
   // v7: timelines carry schema < 3 (v6 caches, raw uploads) — recompute once on load;
   // recompute with the v6 classifier on load so demo replays never show stale segments.
   // computeAndAttach stamps schema: 2, so this runs at most once per replay.
-  if (data.timeline && ((data.timeline.schema || 1) < 10 || !(data.timeline.segments || []).length)) // v16.4.4: schema-10 timelines recompute (gun-card gate + strict eid damage)
+  // v16.5: computeAndAttach itself no-ops on _oneVOne === false (multi-aircraft
+  // lobbies carry no 1v1 doctrine) — segments stay [] and Coach/Lessons render
+  // the lobby scoreboard + kill feed instead.
+  // v16.5.1: reset perspective BEFORE the recompute — a stale 'p2' from a previous
+  // lobby has no track here and used to throw inside trackFeatures (viewer froze).
+  const validPlayers = listPlayers(data).map(p => p.id);
+  if (validPlayers.length && !validPlayers.includes(getPerspective().self)) {
+    setPerspective(validPlayers[0], validPlayers);
+  }
+  if (isMulti(data)) SETTINGS.cameraFocus = 'self';
+  if (typeof syncCamFocusBtn === 'function') syncCamFocusBtn();
+  if (data._oneVOne !== false && data.timeline && ((data.timeline.schema || 1) < 10 || !(data.timeline.segments || []).length)) // v16.4.4: schema-10 timelines recompute (gun-card gate + strict eid damage)
     computeAndAttach(data);
   state.data = data;
   state.replayName = data.name;

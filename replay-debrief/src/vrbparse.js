@@ -94,6 +94,70 @@ export function nearestAt(kfs, t) { // index of last kf with kf[0] <= t (binary 
   return lo;
 }
 
+// ---- v16.5 (Gemini spec): multi-aircraft classification -------------------
+// Aircraft = labeled tracks (meta != null). Everything else with >= 2 keyframes
+// is a projectile: max speed > 350 m/s -> missile; <= 350 -> flare (decelerating
+// / falling decoy). The split is kinematic because the .vrb meta carries no
+// ordnance type; etype is recorded verbatim for the record.
+
+export function maxKfSpeed(kfs) {
+  let m = 0;
+  for (const k of kfs) m = Math.max(m, Math.hypot(k[4], k[5], k[6]));
+  return m;
+}
+
+export function classifyAircraft(tracks) {
+  return tracks.filter(tr => tr.meta != null && tr.kfs && tr.kfs.length >= 2);
+}
+
+export function classifyProjectiles(tracks) {
+  // -> { missiles: [{eid, kfs, tStart, tEnd, maxSpd, etype}],
+  //    flares:   [{eid, kfs, tStart, tEnd, maxSpd, etype}] }
+  // v16.5.1: missiles accelerate after rail separation (maxSpd > 430 m/s or holding
+  // speed); flares decelerate rapidly under drag (even if launched supersonic).
+  const missiles = [], flares = [];
+  for (const tr of tracks) {
+    if (tr.meta != null || !tr.kfs || tr.kfs.length < 2) continue;
+    const k0 = tr.kfs[0], kN = tr.kfs[tr.kfs.length - 1];
+    const startSpd = Math.hypot(k0[4], k0[5], k0[6]);
+    const endSpd = Math.hypot(kN[4], kN[5], kN[6]);
+    const maxSpd = maxKfSpeed(tr.kfs);
+    const rec = { eid: tr.eid, kfs: tr.kfs,
+                  tStart: k0[0], tEnd: kN[0],
+                  maxSpd, etype: tr.etype != null ? tr.etype : null };
+    // v16.5.2 §B: a rapidly DECELERATING supersonic track is a flare even above
+    // 430 m/s — missiles only hold speed (endSpd >= startSpd - 30); flares bleed it.
+    const accelerated = maxSpd > startSpd + 40;
+    const isMissile = (maxSpd > 430 && endSpd >= startSpd - 30)
+      || (maxSpd > 350 && (accelerated || endSpd >= startSpd - 10));
+    (isMissile ? missiles : flares).push(rec);
+  }
+  return { missiles, flares };
+}
+
+function nearestKfAt(kfs, t) {
+  let best = kfs[0];
+  for (const k of kfs) if (Math.abs(k[0] - t) < Math.abs(best[0] - t)) best = k;
+  return best;
+}
+
+export function inferShooter(missile, aircraftTracks, maxDist) {
+  // v16.5 addendum §1: shooter / shooterTeam = nearest AIRCRAFT at launch
+  // (kfs[0][0]) within maxDist (default 500 m); null when no aircraft was near.
+  const lim = maxDist != null ? maxDist : 500;
+  let best = null, bestD = Infinity;
+  for (const tr of aircraftTracks) {
+    if (!tr.kfs || !tr.kfs.length) continue;
+    const k = nearestKfAt(tr.kfs, missile.tStart);
+    const d = Math.hypot(k[1] - missile.kfs[0][1], k[2] - missile.kfs[0][2],
+                         k[3] - missile.kfs[0][3]);
+    if (d < bestD) { bestD = d; best = tr; }
+  }
+  if (!best || bestD > lim) return null;
+  return { label: best.meta ? String(best.meta[1]) : String(best.eid),
+           eid: best.eid, dist: bestD };
+}
+
 export function pickTracks(tracks) {
   const name = t => (t.meta ? String(t.meta[1]) : String(t.eid));
   const dave = tracks.find(t => name(t).toLowerCase() === 'dave') || tracks[0] || null;

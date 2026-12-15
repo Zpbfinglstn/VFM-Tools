@@ -17,16 +17,13 @@ import json
 import math
 import re
 import subprocess
-import os
 import sys
 import time
 import urllib.request
 
 import websockets
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # upload layout: tests -> folder root
-CACHE = os.path.join(ROOT, 'cache')   # generated locally via tools/export.py (not bundled)
-REPLAYS = os.environ.get('VFM_REPLAYS', '')   # raw .vrb/.vri corpus dir (--replays or env) for upload cases
+CACHE = '/workspace/vfm-replay/ui/cache'
 HUD_T = re.compile(r't=([\d.]+)/([\d.]+)s')
 # key -> (key, code, virtualKey, text|None) for Input.dispatchKeyEvent
 KEYS = {' ': (' ', 'Space', 32, ' '), 'ArrowRight': ('ArrowRight', 'ArrowRight', 39, None),
@@ -74,6 +71,8 @@ CASES = [
     ('legend-verbatim', 'fn'), ('duration-format', 'fn'), ('help-overlay', 'fn'),
     ('lessons-overlay', 'fn'), ('lessons-jump', 'fn'),
     ('upload-screen-present', 'fn'), ('parse-parity', 'fn'), ('multi-ac-gate', 'fn'),
+    ('multi-lobby-render', 'fn'), ('multi-missile-warning', 'fn'),
+    ('multi-killfeed-jump', 'fn'),  # v16.5: replay157 lobby demo (Gemini spec)
     ('gear-panel', 'fn'), ('overlays-toggle', 'fn'), ('lessons-left', 'fn'),
     ('jet-hook', 'fn'),       # E3 step 3: ledger jet IDs (r194 T16/T16, r157 generic)
     ('cockpit-smooth', 'fn'), # E4 step 1: smoothness — continuity/no-spike/hook-moves
@@ -90,6 +89,8 @@ CASES = [
     ('in-viewer-switch', 'fn'),    # F3b: dropdown switch loads in-viewer (no reload) + F3b badge
     ('selector-present', 'fn'),   # F3c (Dave item 7): perspective selector in topbar, populated
     ('perspective-switch', 'fn'), # F3c: switch re-centers cockpit viewpoint (hooks update in-viewer)
+    ('outcome-255', 'fn'),       # v16.4.5: post-kill outcome + View-as flip
+    ('outcome-232', 'fn'),       # v16.4.5: same on 232 (P1 lost)
     ('perspective-gate', 'fn'),   # F3c: selector lists only the renderable dave/opp pair
     ('tracer-projection', 'fn'),  # F3c (F2 Issue-1 carry): tracers project via real cam, survive re-centering
     ('orbit-handed', 'fn'),       # v16.3 §1: proper orbit rotation — top-down N up / E right, side Y up / X right
@@ -145,10 +146,7 @@ async def main(argv=None):
     ap.add_argument('--cdp-port', type=int, default=0, help='default: port+1000')
     ap.add_argument('--replay', default='replay194')
     ap.add_argument('--cases', default='')
-    ap.add_argument('--replays', default=os.environ.get('VFM_REPLAYS', ''), help='raw .vrb/.vri corpus dir for upload cases')
     a = ap.parse_args(argv)
-    global REPLAYS
-    REPLAYS = a.replays or REPLAYS
     cdp_port = a.cdp_port or a.port + 1000
     base = f'http://127.0.0.1:{a.port}'
     data = json.load(open(f'{CACHE}/replays/{a.replay}.json'))
@@ -365,7 +363,7 @@ async def main(argv=None):
                     if oa < 40 and da >= 45: return 'DEFENSE — he has the solution on you; break / jink out of his plane'
                     if da < 40 and oa < 40: return 'MUTUAL — both tracking; first valid solution wins'
                     return 'NEUTRAL — neither tracking; work angles or energy'
-                coach_src = open(os.path.join(ROOT, 'src', 'coach.js')).read()
+                coach_src = open('/workspace/vfm-replay/ui/static/coach.js').read()
                 blk = re.search(r'REGIME_PLAIN = \{([\s\S]*?)\};', coach_src).group(1)
                 plain = dict(re.findall(r"'([^']+)':\s*'([^']+)'", blk))
                 await open_at(t)
@@ -414,7 +412,7 @@ async def main(argv=None):
                 await open_at(gapT)
                 head = await P.js("document.querySelector('#docpanel .doc-head').textContent") or ''
                 m = re.search(r'segment (\d+)/', head)
-                assert m, f'no doc-head: {head[:60]}'
+                assert m, f'no doc-head: {head[:60]} page-errors={errors[-3:]}'
                 n = int(m.group(1))
                 # The app RECOMPUTES the timeline on load (schema-8), so its segment
                 # bounds drift ~0.1s from the cached JSON — assert the robust
@@ -487,15 +485,15 @@ async def main(argv=None):
                       f'seg{i}/{i + 1} got={got} exp={exp}')
 
             async def cam_follow():
-                """Phase B: orbit target == cache keyframe midpoint at t (60m window)."""
+                """v16.5.1: cameraFocus 'self' -> orbit target == selected (dave) keyframe pos at t (60m window)."""
                 d = json.load(open(f'{CACHE}/replays/replay194.json'))
                 def near(k):
                     rs = [r for r in d['keyframes'][k] if len(r) == 11]
                     return rs[max((j for j, r in enumerate(rs) if r[0] <= 65), default=0)]
-                dn, on = near('dave'), near('opponent')
+                dn = near('dave')
                 await open_at(65)
                 cam = await P.js("window.__vfmCam")
-                tdiff = math.dist(cam['target'], [(dn[k] + on[k]) / 2 for k in (1, 2, 3)]) if cam else 999
+                tdiff = math.dist(cam['target'], [dn[k] for k in (1, 2, 3)]) if cam else 999
                 check('cam-follow', cam is not None and tdiff <= 60, f'tdiff={tdiff:.1f}m')
 
             async def cam_zoom():
@@ -619,12 +617,12 @@ async def main(argv=None):
                 await _up()
                 check('upload-screen-present', bool(await P.js("getComputedStyle(document.getElementById('vfm-upload')).display!=='none'")))
             async def parse_parity():
-                await _up({'vrbfile': os.path.join(REPLAYS, 'replay194.vrb')})
+                await _up({'vrbfile': '/workspace/Replays/replay194.vrb'})
                 up = json.loads(await P.js("JSON.stringify(window.__vfmUpload)") or '{}')
                 check('parse-parity', (up.get('kfD'), up.get('kfO'), up.get('oneVOne')) == (396, 426, True)
                       and json.loads(await P.js("JSON.stringify(window.__vfmLegend)") or '[]') == ['Dave', 'CDRM13-DFC'], str(up))
             async def multi_ac_gate():
-                await _up({'vrifile': os.path.join(REPLAYS, 'replay157.vri'), 'vrbfile': os.path.join(REPLAYS, 'replay157.vrb')})
+                await _up({'vrifile': '/workspace/Replays/replay157.vri', 'vrbfile': '/workspace/Replays/replay157.vrb'})
                 up = json.loads(await P.js("JSON.stringify(window.__vfmUpload)") or '{}')
                 check('multi-ac-gate', up.get('oneVOne') is False and up.get('playerCount') == 8
                       and 'MULTI-AIRCRAFT' in (await P.js("(document.getElementById('vfm-multi-badge')||{}).textContent||''") or ''), str(up))
@@ -642,7 +640,7 @@ async def main(argv=None):
                   return { before, after, boxes, sl: [s.min, s.max, s.step, s.value] };
                 })()""") or {}
                 want = [['speed readout', True], ['α readout', True], ['altitude readout', False],
-                        ['gun tracers', True], ['lift vector', False], ['nose vector', True],
+                        ['gun tracers', True], ['lift vector', False], ['nose vector', False],  # v16.5.1: OFF by default (Dave feedback)
                         ['energy readout (Es)', False],
                         ['energy graph (Es vs t)', True],  # v16.3 §4: desktop default ON (harness 1600px)
                         ['EEGS gun funnel', True],
@@ -659,6 +657,7 @@ async def main(argv=None):
                 seek = ("(() => { const c = document.getElementById('scrub'), r = c.getBoundingClientRect(),"
                         " e = parseFloat((document.getElementById('hud').textContent.match(/([\\d.]+)s/) || [0, 93.5])[1]);"
                         " c.dispatchEvent(new PointerEvent('pointerdown', {pointerId: 1,  clientX: r.x + r.width * (59.7 / e), clientY: r.y + r.height / 2, bubbles: true })); })()")
+                await P.js("document.querySelector('#settingspanel input[aria-label=\"nose vector\"]').click()")  # v16.5.1: default OFF — enable to keep the draw-path pin
                 h1 = json.loads(await P.js("JSON.stringify(window.__vfmOverlays)") or '{}')
                 t1 = json.loads(await P.js("JSON.stringify(window.__vfmTracers)") or '{}')
                 f1 = await P.js(fp)
@@ -667,7 +666,7 @@ async def main(argv=None):
                 h2 = json.loads(await P.js("JSON.stringify(window.__vfmOverlays)") or '{}')
                 t2 = json.loads(await P.js("JSON.stringify(window.__vfmTracers)") or '{}')
                 f2 = await P.js(fp)
-                await _up({'vrbfile': os.path.join(REPLAYS, 'replay194.vrb')})  # raw path: same seek must draw tracers
+                await _up({'vrbfile': '/workspace/Replays/replay194.vrb'})  # raw path: same seek must draw tracers
                 await P.js(seek)
                 h3 = json.loads(await P.js("JSON.stringify(window.__vfmOverlays)") or '{}')
                 check('overlays-toggle', h1.get('tracers', 0) > 0 and t1.get('flying', 0) > 0
@@ -1178,8 +1177,8 @@ async def main(argv=None):
             async def dropdown_populates():
                 """F3b: the multi-file fallback (CDP setFileInputFiles, E1 pattern) loads a
                 replay set and the dropdown lists every loaded replay name."""
-                await _upmulti([os.path.join(REPLAYS, 'replay194.vrb'), os.path.join(REPLAYS, 'replay194.vri'),
-                                os.path.join(REPLAYS, 'replay157.vrb'), os.path.join(REPLAYS, 'replay157.vri')])
+                await _upmulti(['/workspace/Replays/replay194.vrb', '/workspace/Replays/replay194.vri',
+                                '/workspace/Replays/replay157.vrb', '/workspace/Replays/replay157.vri'])
                 opts = json.loads(await P.js(
                     "JSON.stringify([...document.getElementById('replay').options].map(o => o.value))") or '[]')
                 check('dropdown-populates', 'replay194' in opts and 'replay157' in opts, str(opts))
@@ -1188,8 +1187,8 @@ async def main(argv=None):
                 """F3b: switching the dropdown loads THAT replay in-viewer (hooks update,
                 no page reload) and the F3b path raises the multi-aircraft badge for the
                 gated replay (r157) — the fallback-path proof of the E1 gate semantics."""
-                await _upmulti([os.path.join(REPLAYS, 'replay194.vrb'), os.path.join(REPLAYS, 'replay194.vri'),
-                                os.path.join(REPLAYS, 'replay157.vrb'), os.path.join(REPLAYS, 'replay157.vri')])
+                await _upmulti(['/workspace/Replays/replay194.vrb', '/workspace/Replays/replay194.vri',
+                                '/workspace/Replays/replay157.vrb', '/workspace/Replays/replay157.vri'])
                 got = await P.js("""(async () => {
                   window.__noReload = true;
                   const sel = document.getElementById('replay');
@@ -1219,6 +1218,30 @@ async def main(argv=None):
                 })""") or '{}')
                 check('selector-present', got.get('present') and got.get('inTopbar')
                       and set(got.get('opts', [])) == {'dave', 'opponent'}, json.dumps(got))
+
+            async def outcome_255():
+                """v16.4.5: post-kill tail announces the outcome; View-as flip inverts it."""
+                await open_at(35.0, 'replay255')
+                g = "document.querySelector('.doc-adv-status') ? document.querySelector('.doc-adv-status').textContent : ''"
+                s1 = await P.js(g)
+                await P.js("(() => { const s = document.getElementById('vfm-persp'); s.value = 'opponent'; s.dispatchEvent(new Event('change')); })()")
+                await asyncio.sleep(0.4)
+                s2 = await P.js(g)
+                head = await P.js("document.querySelector('.doc-head') ? document.querySelector('.doc-head').textContent : ''")
+                check('outcome-255',
+                      'VICTORY — BANDIT SPLASHED' in s1 and 'DEFEAT — SHOT DOWN' in s2 and 'FIGHT OVER' in head,
+                      f'{s1[:34]!r} / {s2[:34]!r}')
+
+            async def outcome_232():
+                """v16.4.5: 232 @100s — P1 lost the duel: DEFEAT; flip -> VICTORY."""
+                await open_at(100.0, 'replay232')
+                s1 = await P.js("document.querySelector('.doc-adv-status') ? document.querySelector('.doc-adv-status').textContent : ''")
+                await P.js("(() => { const s = document.getElementById('vfm-persp'); s.value = 'opponent'; s.dispatchEvent(new Event('change')); })()")
+                await asyncio.sleep(0.4)
+                s2 = await P.js("document.querySelector('.doc-adv-status') ? document.querySelector('.doc-adv-status').textContent : ''")
+                check('outcome-232',
+                      'DEFEAT — SHOT DOWN' in s1 and 'VICTORY — BANDIT SPLASHED' in s2,
+                      f'{s1[:34]!r} / {s2[:34]!r}')
 
             async def perspective_switch():
                 """F3c: switching perspective re-centers the cockpit viewpoint on the new
@@ -1322,6 +1345,57 @@ async def main(argv=None):
 
             # E3 step 0 (judge commission): closure runners bound once; the module-level
             # CASES table is the single declaration/selection point.
+            async def multi_lobby_render():
+                """v16.5: replay157 lobby — every labeled aircraft track renders
+                (6 jets; 8 .vri players, 2 without tracks) + 11 missiles; the
+                View-as selector lists every track pilot and flipping through all
+                of them never throws (data/hooks stay stable)."""
+                await open_at(0, 'replay194')
+                n0 = len(errors)
+                await P.js("document.getElementById('replay').value='replay157';"
+                           "document.getElementById('replay').dispatchEvent(new Event('change'))")
+                await asyncio.sleep(1.5)
+                m = json.loads(await P.js("JSON.stringify(window.__vfmMulti)") or 'null')
+                opts = await P.js("[...document.querySelectorAll('#vfm-persp option')]"
+                                  ".map(o=>o.value)") or []
+                for v in opts:
+                    await P.js(f"document.getElementById('vfm-persp').value='{v}';"
+                               "document.getElementById('vfm-persp').dispatchEvent(new Event('change'))")
+                    await asyncio.sleep(0.25)
+                m2 = json.loads(await P.js("JSON.stringify(window.__vfmMulti)") or 'null')
+                check('multi-lobby-render',
+                      bool(m) and m.get('aircraft') == 6 and m.get('missiles') == 11
+                      and len(opts) == 6 and m2 == m and len(errors) == n0,
+                      f"multi={m} opts={len(opts)} errs={len(errors) - n0}")
+
+            async def multi_missile_warning():
+                """v16.5: cockpit unlocked from ANY seat; eid 8 (F22-FN, team 0)
+                bears down on Dave 39.8-40.8s — before the 46.0s AIM-9 kill the
+                INBOUND hook must be live (shooter's own missiles excluded)."""
+                await open_at(40.5, 'replay157', view=True)
+                await asyncio.sleep(0.5)
+                c = json.loads(await P.js("JSON.stringify(window.__vfmCockpit)") or '{}')
+                th = c.get('missile')
+                check('multi-missile-warning',
+                      bool(th) and th.get('dist', 9e9) < 1600 and th.get('ttm', 0) > 0
+                      and c.get('pos') is not None,
+                      f"missile={th} funnel={'y' if c.get('pos') else 'n'}")
+
+            async def multi_killfeed_jump():
+                """v16.5: Lobby Kill Feed row click jumps to killT - 3s (first
+                kill 46.0065s f-15destroyer->ElephantBalla AIM-9 -> ~43.0s)."""
+                await open_at(0, 'replay157')
+                n = await P.js("document.querySelectorAll('#docpanel .doc-kill').length")
+                await P.js("document.querySelector('#docpanel .doc-kill')"
+                           ".dispatchEvent(new MouseEvent('click',{bubbles:true}))")
+                await asyncio.sleep(0.5)
+                mt = HUD_T.search(await P.hud() or '')
+                t = float(mt.group(1)) if mt else None
+                # ledger.gun_kills = 5 events (46.0/70.6/215.2/237.5/274.8);
+                # Dave's 6th kill is non-gun and not in gun_kills.
+                check('multi-killfeed-jump', n == 5 and t is not None and abs(t - 43.0) < 0.6,
+                      f"rows={n} t={t}")
+
             RUNNERS = {
                 'step-fwd': step_fwd, 'step-smooth': step_smooth, 'step-back': step_back,
                 'speed-up-down': speed_up_down, 'space-toggle': space_toggle,
@@ -1347,6 +1421,9 @@ async def main(argv=None):
                 'load-replays-control': load_replays_control,
                 'dropdown-populates': dropdown_populates,
                 'in-viewer-switch': in_viewer_switch,
+                'multi-lobby-render': multi_lobby_render,
+                'multi-missile-warning': multi_missile_warning,
+                'multi-killfeed-jump': multi_killfeed_jump,
                 'selector-present': selector_present,
                 'perspective-switch': perspective_switch,
                 'perspective-gate': perspective_gate,
@@ -1355,6 +1432,7 @@ async def main(argv=None):
                 'scrub-markers': scrub_markers,
                 'cockpit-fx': cockpit_fx,
                 'unlocked-vert-crash': unlocked_vert_crash,
+                'outcome-255': outcome_255, 'outcome-232': outcome_232,
             }
             for row in CASES:
                 name = row[0]

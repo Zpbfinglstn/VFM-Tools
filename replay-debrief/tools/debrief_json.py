@@ -6,12 +6,13 @@ the CLI — that is ui/export.py's job. Engine text drift raises
 FormatDriftError and is never silently cached.
 """
 import bisect
+import json
 import math
 import os
 import re
 import sys
 
-_ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'engine')   # upload layout: ../engine
+_ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ENGINE not in sys.path:
     sys.path.insert(0, _ENGINE)
 
@@ -217,6 +218,80 @@ def extract_tracks(res, dave_label, opp_label):
             'hits': hits}
 
 
+def _multi_parts(res, hdr, vri_players):
+    """v16.5 (Gemini spec + addendum): multi-aircraft (>2 players) payload —
+    allTracks (every labeled aircraft, keys dave/opponent/p<eid>), keyframes for
+    all of them, missiles (>350 m/s max speed) and flares (<=350 m/s) with
+    launch-point shooter inference (nearest aircraft within 500 m), and bullets
+    re-attributed to the nearest aircraft within 100 m (else None). Mirrors
+    ui/static/vrbparse.js classifyProjectiles/inferShooter + upload.js toCacheShape.
+    Returns None when the replay is not multi-aircraft."""
+    aircraft = [tr for tr in res['tracks'] if tr['meta'] and len(tr['kfs']) >= 2]
+    if len(aircraft) <= 2:
+        return None
+    team_of = {str(p.get('name', '')).lower(): p.get('team')
+               for p in (vri_players or [])}
+    dl, ol = str(hdr['dave_label']).lower(), str(hdr['opp_label']).lower()
+
+    def key_of(tr):
+        lab = _track_label(tr).lower()
+        if lab == dl:
+            return 'dave'
+        if lab == ol:
+            return 'opponent'
+        return 'p' + str(tr['eid'])
+
+    all_tracks = [{'key': key_of(tr), 'eid': tr['eid'], 'label': _track_label(tr),
+                   'team': team_of.get(_track_label(tr).lower()),
+                   'n_kfs': len(tr['kfs'])} for tr in aircraft]
+    keyframes = {key_of(tr): _round_kfs(tr['kfs']) for tr in aircraft}
+    missiles, flares = [], []
+    for tr in res['tracks']:
+        if tr['meta'] or len(tr['kfs']) < 2:
+            continue
+        max_sp = max(math.hypot(k[2][0], k[2][1], k[2][2]) for k in tr['kfs'])
+        rec = {'eid': tr['eid'], 'kfs': _round_kfs(tr['kfs']),
+               'tStart': round(tr['kfs'][0][0], 2),
+               'tEnd': round(tr['kfs'][-1][0], 2),
+               'maxSpd': round(max_sp, 1), 'etype': tr.get('etype')}
+        if max_sp > 350:
+            t0, p0 = tr['kfs'][0][0], tr['kfs'][0][1]
+            best, best_d = None, float('inf')
+            for a in aircraft:
+                k = min(a['kfs'], key=lambda k: abs(k[0] - t0))
+                d = math.dist(p0, k[1])
+                if d < best_d:
+                    best_d, best = d, a
+            if best is not None and best_d <= 500:
+                rec['shooter'] = _track_label(best)
+                rec['shooterTeam'] = team_of.get(_track_label(best).lower())
+            else:
+                rec['shooter'] = None
+                rec['shooterTeam'] = None
+            missiles.append(rec)
+        else:
+            rec['shooter'] = None
+            rec['shooterTeam'] = None
+            flares.append(rec)
+    # bullets: nearest aircraft within 100 m, else None (multi attribution gate)
+    bullets = []
+    for e in res['events']:
+        if e['tidx'] != 3:
+            continue
+        best, best_d = None, float('inf')
+        for tr in aircraft:
+            i = _nearest_idx([k[0] for k in tr['kfs']], e['t'])
+            d = math.dist(e['pos'], tr['kfs'][i][1])
+            if d < best_d:
+                best_d, best = d, tr
+        bullets.append({'t': round(e['t'], 2),
+                        'pos': [round(x, 1) for x in e['pos']],
+                        'vel': [round(x, 1) for x in e['vel']],
+                        'shooter': _track_label(best) if best and best_d <= 100 else None})
+    return {'allTracks': all_tracks, 'keyframes': keyframes,
+            'missiles': missiles, 'flares': flares, 'bullets': bullets}
+
+
 def build(vrb_path):
     """Full schema-1 per-replay dict. Calls reconcile(), regime.run() and
     vrb_parser.parse() once each. Raises FormatDriftError / ValueError / KeyError
@@ -229,11 +304,35 @@ def build(vrb_path):
     res = vrb_parser.parse(vrb_path, verbose=False)
     hdr = timeline['header']
     parts = extract_tracks(res, hdr['dave_label'], hdr['opp_label'])
-    return {'schema': SCHEMA,
-            'name': os.path.splitext(os.path.basename(vrb_path))[0],
-            'ledger': sanitize_ledger(rep),
-            'timeline': timeline,
-            'tracks': parts['tracks'],
-            'keyframes': parts['keyframes'],
-            'bullets': parts['bullets'],
-            'hits': parts['hits']}
+    out = {'schema': SCHEMA,
+           'name': os.path.splitext(os.path.basename(vrb_path))[0],
+           'ledger': sanitize_ledger(rep),
+           'timeline': timeline,
+           'tracks': parts['tracks'],
+           'keyframes': parts['keyframes'],
+           'bullets': parts['bullets'],
+           'hits': parts['hits']}
+    # v16.5: multi-aircraft replays (>2 .vri players) carry the lobby payload —
+    # allTracks/missiles/flares, NO 1v1 timeline (segments stay []; the UI renders
+    # the lobby scoreboard + kill feed instead of doctrine).
+    vri_players = None
+    vri_path = os.path.splitext(vrb_path)[0] + '.vri'
+    if os.path.exists(vri_path):
+        try:
+            with open(vri_path) as f:
+                vri_players = json.load(f).get('players')
+        except (OSError, ValueError):
+            vri_players = None
+    mp = _multi_parts(res, hdr, vri_players)
+    if mp:
+        out['timeline'] = {'header': hdr, 'segments': [], 'transitions': []}
+        out['allTracks'] = mp['allTracks']
+        # pair keyframes (dave/opponent — regime's hdr labels, possibly a stray
+        # closest-approach track like r157's '15') + every aircraft key
+        out['keyframes'] = {**parts['keyframes'], **mp['keyframes']}
+        out['missiles'] = mp['missiles']
+        out['flares'] = mp['flares']
+        out['bullets'] = mp['bullets']
+        out['_oneVOne'] = False
+        out['_playerCount'] = len(vri_players) if vri_players else len(mp['allTracks'])
+    return out

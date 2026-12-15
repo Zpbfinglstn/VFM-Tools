@@ -5,6 +5,7 @@
 // — every cross-call happens inside handlers or after loadIndex() resolves.
 import { state, render, loadReplay, endT, segments, replayHooks } from './app.js';
 import { getPerspective, setPerspective, listPlayers } from './perspective.js';
+import { SETTINGS } from './settings.js';
 
 const $ = id => document.getElementById(id);
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16]; // x realtime; default 1x
@@ -242,7 +243,13 @@ let perspSel = null;
 function fillPersp() {
   if (!perspSel) return;
   const players = state.data ? listPlayers(state.data) : [];
-  const cur = getPerspective().self;
+  let cur = getPerspective().self;
+  // v16.5: replay switch can leave the perspective on a track the new replay
+  // doesn't carry (multi 'p<eid>' key -> 1v1) — fall back to 'dave'.
+  if (players.length && !players.some(p => p.id === cur)) {
+    setPerspective('dave', players.map(p => p.id));
+    cur = 'dave';
+  }
   perspSel.textContent = '';
   for (const p of players) {
     const o = document.createElement('option');
@@ -267,10 +274,30 @@ function injectPersp() {
   perspSel.addEventListener('change', () => {
     perspSel.blur(); // v8 §1.2: keep Space/C/arrows working after a pilot flip
     state.viewOffset.yaw = 0; state.viewOffset.pitch = 0; // v8 §1.1: cockpit look resets on perspective change
-    setPerspective(perspSel.value); render();
+    // v16.5: allowed ids = the populated selector (multi-aircraft lists all pilots)
+    const players = state.data ? listPlayers(state.data) : [];
+    setPerspective(perspSel.value, players.map(p => p.id)); render();
   });
+  // v16.5.1: camera focus toggle — 'self' frames the selected jet (chase look),
+  // 'midpoint' frames the self+bandit engagement midpoint. Persists in SETTINGS.
+  const camBtn = document.createElement('button');
+  camBtn.id = 'vfm-camfocus';
+  camBtn.setAttribute('aria-label', 'camera focus');
+  camBtn.title = 'Toggle orbit camera target: Selected player vs Engagement midpoint';
+  camBtn.style.cssText = 'background:#16203a;color:#cfe0f5;border:1px solid #22334f;' +
+    'border-radius:0.3rem;font:inherit;padding:0.15rem 0.45rem;cursor:pointer;flex:0 0 auto;min-height:0;';
+  window.syncCamFocusBtn = () => {
+    camBtn.textContent = SETTINGS.cameraFocus === 'self' ? 'Cam: Selected' : 'Cam: Midpoint';
+  };
+  camBtn.addEventListener('click', () => {
+    SETTINGS.cameraFocus = SETTINGS.cameraFocus === 'self' ? 'midpoint' : 'self';
+    window.syncCamFocusBtn();
+    render();
+  });
+  window.syncCamFocusBtn();
   const vs = $('vfm-viewseg'); // v4: #hud moved to the transport bar — anchor on the view toggle
-  if (vs) vs.before(perspSel); else $('topbar').appendChild(perspSel);
+  if (vs) { vs.before(perspSel); vs.before(camBtn); }
+  else { $('topbar').appendChild(perspSel); $('topbar').appendChild(camBtn); }
   fillPersp();
 }
 

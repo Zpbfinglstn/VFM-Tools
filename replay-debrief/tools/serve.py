@@ -12,8 +12,8 @@ import sys
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 _UI = os.path.dirname(os.path.abspath(__file__))
-STATIC = os.path.join(_UI, '..', 'src')   # upload layout: ../src
-CACHE = os.path.join(_UI, '..', 'cache')   # upload layout: ../cache (generated, not bundled)
+STATIC = os.path.join(_UI, 'static')
+CACHE = os.path.join(_UI, 'cache')
 
 
 class Handler(SimpleHTTPRequestHandler):

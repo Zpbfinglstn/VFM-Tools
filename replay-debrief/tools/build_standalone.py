@@ -39,11 +39,13 @@ ORDER = ['jetmodels.js', 'settings.js', 'perspective.js', 'regime.js', 'vrbparse
 # full system without uploading their own. Dave's own 1c/2c turn-kill demos land later.
 # v5 phase 3 (Gemini spec): curriculum titles + build-time anonymization — real
 # player names NEVER ship in the artifact (Pilot 1 / Pilot 2 everywhere, values+keys).
-BUNDLED_REPLAYS = ['replay232', 'replay255', 'replay257']  # v16.3.1: Dave swap 233->232 (Gemini finding #3)
+BUNDLED_REPLAYS = ['replay232', 'replay255', 'replay257',
+                   'replay222']  # v16.3.1: Dave swap 233->232; v16.5.1: demo 04 -> 3v2 lobby (Gemini spec)
 BUNDLE_TITLES = {
     'replay232': '01 \u00b7 T-16 vs T-15 \u2014 Dynamic Multi-Regime Fight to Gun Kill (1:47)',
     'replay255': '02 \u00b7 T-16 vs T-15 \u2014 Basic 2-Circle to Gun Kill (0:44)',
     'replay257': '03 \u00b7 T-15 vs T-16 \u2014 Basic 1-Circle to Gun Kill (0:34)',
+    'replay222': '04 \u00b7 3v2 T-16 Lobby \u2014 3K/0D Furball (1:04)',
 }
 
 def _anonymize(obj, names):
@@ -73,7 +75,7 @@ HEAD_CSS = """
            border-top: 1px solid #22334f; }
   #scene, #scrub { touch-action: none; user-select: none; -webkit-user-select: none; } /* v7 §1: parity with static/index.html — the standalone build was missing this, which is what broke touch on Dave's Pixel */
   select { background: #16203a; color: inherit; border: 1px solid #22334f;
-           border-radius: 4px; max-width: 40vw; }
+           border-radius: 4px; max-width: min(32ch, 32vw); text-overflow: ellipsis; }
 #topbar { background: rgba(16,24,40,0.82); backdrop-filter: blur(12px);
             -webkit-backdrop-filter: blur(12px); }
   #docpanel, #lessonoverlay, #settingspanel { backdrop-filter: blur(12px);
@@ -227,10 +229,17 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
         d = _json.load(open(rp))
         hdr = d.get('timeline', {}).get('header', {})
         dave_name = hdr.get('dave_label') or 'Dave'
-        opp_name = next((k for k in (d.get('ledger', {}).get('players', {}) or {})
-                         if k != dave_name), None)
-        if opp_name:
-            d = _anonymize(d, {dave_name: 'Pilot 1', opp_name: 'Pilot 2'})
+        players_led = d.get('ledger', {}).get('players', {}) or {}
+        # v16.5 (addendum §2): multi-player replays map EVERY pilot deterministically
+        # (sorted callsigns -> Pilot 2..8), not just the first opponent — zero real
+        # lobby callsigns ship in index.html.
+        others = sorted(k for k in players_led if k != dave_name)
+        names = {dave_name: 'Pilot 1'}
+        if others:
+            for i, p in enumerate(others):
+                names[p] = f'Pilot {i + 2}'
+        if dave_name in players_led or len(players_led) > 1:
+            d = _anonymize(d, names)
         led = d.get('ledger', {})
         players = led.get('players', {}) or {}
         dave_p = players.get('Pilot 1') or {}
@@ -268,9 +277,9 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--cache', default=os.path.join(_UI, '..', 'cache'))
-    ap.add_argument('--static', default=os.path.join(_UI, '..', 'src'))
-    ap.add_argument('--out', default=os.path.join(_UI, '..', 'dist', 'vfm-debrief.html'))
+    ap.add_argument('--cache', default=os.path.join(_UI, 'cache'))
+    ap.add_argument('--static', default=os.path.join(_UI, 'static'))
+    ap.add_argument('--out', default=os.path.join(_UI, 'dist', 'vfm-debrief.html'))
     ap.add_argument('--all', action='store_true',
                     help='bundle every cached replay (full-corpus artifact)')
     a = ap.parse_args(argv)
