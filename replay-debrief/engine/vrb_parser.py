@@ -11,6 +11,7 @@ Format: whole file = one LZ4 block. After decompress:
   int32 eventCount; per: u8 typeIdx (0 Motion,1 Event,2 WorldEvent,3 BulletEvent,4 BulletEnd,5 Damage), type-specific payload
 EventTypes enum: 0 Explosion, 1 Bullet, 2 Flare, 3 Chaff, 4 BulletHit, 5 Damage
 """
+import os
 import struct, sys, math
 
 class CustomTrackUnsupported(Exception):
@@ -121,7 +122,7 @@ def parse(path, quat_mode='i8', verbose=True):
     return dict(ver=ver, tracks=tracks, ctracks=ctracks, events=events, pos=r.p, total=len(data), data=data, reader=r, nct=nct)
 
 if __name__ == '__main__':
-    path = sys.argv[1] if len(sys.argv) > 1 else '/workspace/Replays/replay1.vrb'
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays'), 'replay1.vrb')
     res = parse(path)
     print(f"version {res['ver']}, {len(res['tracks'])} motion tracks, consumed {res['pos']}/{res['total']} bytes")
     for tr in res['tracks']:

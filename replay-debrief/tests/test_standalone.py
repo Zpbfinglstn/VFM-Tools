@@ -7,13 +7,16 @@ import re
 
 import pytest
 
-from build_standalone import _UI, build, BUNDLED_REPLAYS
+from build_standalone import _UI, build, BUNDLED_REPLAYS, ORDER, module_to_iife, page_parts
+from paths import CACHE, player_names, needs_corpus
+
+pytestmark = needs_corpus
 
 
 @pytest.fixture(scope='module')
 def artifact(tmp_path_factory):
     out = str(tmp_path_factory.mktemp('dist') / 'vfm-debrief.html')
-    man = build(os.path.join(_UI, 'cache'), os.path.join(_UI, 'static'), out)
+    man = build(CACHE, os.path.join(_UI, 'src'), out)
     return out, man
 
 
@@ -44,8 +47,39 @@ def test_no_data_tags(artifact):
     for t in re.findall(r'<script type="application/json" id="vfm-data-\d+">([\s\S]*?)</script>', html):
         body = t.replace('<\\/', '</')
         assert 'Pilot 1' in body, 'bundle not sanitized'
-        for real in ('Zoro-pki', 'BOT-Leesa', 'BOT-Ira', 'Dave'):
+        for real in {n for stem in BUNDLED_REPLAYS for n in player_names(stem)}:
             assert real not in body, f'real name leaked into bundle: {real}'
+
+
+def test_imports_are_plain_bindings(artifact):
+    # with(NS) blocks stop the browser from optimising the code inside them: trends over
+    # 246 duels took 99 s instead of 9 s in the built page. They must not come back.
+    assert not re.search(r'\bwith\s*\(M_|\bwith\s*\([A-Z_]+\)\s*\{', _html(artifact))
+
+
+def test_every_module_is_bundled():
+    src = {f for f in os.listdir(os.path.join(_UI, 'src')) if f.endswith('.js')}
+    assert src == set(ORDER)
+
+
+def test_only_functions_cross_an_import_cycle():
+    # app.js is evaluated last: a value imported from it would be undefined at that point
+    sources = {'app.js': 'export const box = {};\nexport function go() {}\nexport const run = async (a) => a;\n'}
+    ok = "import { go, run } from './app.js';\nexport const x = () => go(run);\n"
+    out = module_to_iife('controls.js', ok, dict(sources, **{'controls.js': ok}))
+    assert 'const go = (...a) => M_APP.go(...a);' in out and 'const run = (...a) => M_APP.run(...a);' in out
+    bad = "import { box } from './app.js';\nexport const x = 1;\n"
+    with pytest.raises(ValueError, match='value imported across a cycle'):
+        module_to_iife('controls.js', bad, dict(sources, **{'controls.js': bad}))
+    typo = "import { gone } from './app.js';\nexport const x = 1;\n"
+    with pytest.raises(ValueError, match='not exported'):
+        module_to_iife('controls.js', typo, dict(sources, **{'controls.js': typo}))
+
+
+def test_page_matches_the_dev_page(artifact):
+    css, body = page_parts(os.path.join(_UI, 'src'))
+    html = _html(artifact)
+    assert css in html and body in html
 
 
 def test_size_bound(artifact):

@@ -14,12 +14,14 @@
 //    (ledger.gun_kills) — no post-kill crash-drift analysis.
 //  * sliding-window MAJORITY filter (±1.0 s) replaces the pendN hysteresis counter:
 //    transitions snap to the manoeuvre onset, no 2 s lag, no bounce lock-in.
-//  * gun bursts are OVERLAYS: ≥3.0 s sustained fire inside the 1,220 m (4,000 ft) envelope
+//  * gun bursts are OVERLAYS: ≥3.0 s sustained fire inside gun range (5,000 ft, game-numbers.js)
 //    relabels to GUN TRACKING; short bursts leave the maneuver regime intact.
 // Doctrine annotation keys ('2-CIRCLE'/'1-CIRCLE'/'SCISSORS'/'GUN'/'TRANSIT'/
 // 'DISENGAGE'/'VERTICAL' substrings + exact 'TAIL CHASE'/'FLAT SCISSORS') preserved
-// for doctrine-engine.js. Pure, no DOM, ZERO imports. Keyframe rows FLAT
+// for doctrine-engine.js. Pure, no DOM. Keyframe rows FLAT
 // [t,x,y,z,vx,vy,vz,qx,qy,qz,qw] (cache shape); y = altitude.
+import { TH } from './game-numbers.js';
+
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
 
@@ -45,7 +47,7 @@ const G = {
   VERT_PRATE: 10,
   PLANE_H: 25, PLANE_V: 60,   // plane tag: mean planeTilt < 25 H / > 60 V (else Oblique)
   GUN_SUSTAIN_S: 3.0,     // continuous fire-in-range window for GUN TRACKING
-  GUN_RANGE_M: 1220,      // v16: gun envelope (cockpit constants: 1,220 m / 45° / lead ≤ 18°)
+  GUN_RANGE_M: Math.round(TH.GUN_EFFECTIVE_FT * 0.3048),   // same limit as the HUD gun cue and the coaching
   MIN_SEG_S: 2.0,         // v6 §4: merge shorter segments into the more similar neighbour
   WINDOW_S: 1.0,          // sliding-window majority radius
   ROLL_EPS: 3,            // deg/s — |body roll| noise floor for sign tracking

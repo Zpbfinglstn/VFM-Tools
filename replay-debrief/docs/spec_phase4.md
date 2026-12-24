@@ -136,4 +136,4 @@ function cycleReplay(dir)             // prev/next in state.indexEntries; loadRe
 phase: 4
 name: Controls — keyboard + mouse + step mode with smooth transitions
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

@@ -125,4 +125,4 @@ lessons-left    : lessons overlay rect x==0-side, width <= 25vw (not obscuring c
 phase: E2
 name: Gear/settings panel + scene visual options
 total_phases: 5   (review pass E1-E5; E1 closed at a3df0a5)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

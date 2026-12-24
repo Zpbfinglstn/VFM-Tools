@@ -10,7 +10,13 @@ import threading
 from http.server import ThreadingHTTPServer
 from urllib.request import urlopen
 
+import pytest
+
 import serve
+
+needs_cache = pytest.mark.skipif(
+    not os.path.exists(os.path.join(serve.CACHE, 'index.json')),
+    reason='needs a populated cache/ (run tools/export.py)')
 
 
 def _server():
@@ -34,6 +40,7 @@ def test_root_serves_index_html():
         srv.shutdown()
 
 
+@needs_cache
 def test_cache_endpoints_json():
     srv, port = _server()
     try:

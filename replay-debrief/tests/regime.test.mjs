@@ -8,9 +8,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { trackFeatures, windowFeatures, classify, ballisticAim, segmentReplay, posture } from '../static/regime.js';
+import { trackFeatures, windowFeatures, classify, ballisticAim, segmentReplay, posture } from '../src/regime.js';
+import { corpusTest, loadCache } from './paths.mjs';
 
-const CACHE = '/workspace/vfm-replay/ui/cache/replays';
 const V7_LABELS = ['DISENGAGE/TRANSIT', 'HEAD-ON', 'OFFENSIVE PURSUIT', 'DEFENSIVE BREAK',
   'ROLLING SCISSORS', 'FLAT SCISSORS', '2-CIRCLE (rate)', '1-CIRCLE (radius)',
   'OBLIQUE / TRANSITION', 'VERTICAL / ZOOM', 'MANEUVERING', 'GUN TRACKING'];
@@ -138,8 +138,8 @@ test('segmentReplay: sustained fire in envelope relabels GUN TRACKING; short bur
   const segs2 = segmentReplay(D, O, shortBurst, 'Dave', []);
   assert.ok(!segs2.some(s => s.regime === 'GUN TRACKING'), 'short burst fragmented the regime');
 });
-test('segmentReplay: no adjacent same-regime duplicates, no <2 s segments (replay141)', () => {
-  const d = JSON.parse(readFileSync(`${CACHE}/replay141.json`, 'utf8'));
+corpusTest('segmentReplay: no adjacent same-regime duplicates, no <2 s segments (replay141)', () => {
+  const d = loadCache('replay141');
   const kills = ((d.ledger || {}).gun_kills || []).map(k => k.t);
   const D = trackFeatures(d.keyframes.dave), O = trackFeatures(d.keyframes.opponent);
   const segs = segmentReplay(D, O, d.bullets, 'Dave', kills);
@@ -159,26 +159,26 @@ test('segmentReplay: no adjacent same-regime duplicates, no <2 s segments (repla
 });
 
 // ---------------------------------------------------------------- symptom tests (Gemini §2 audit)
-test('symptom A: no HEAD-ON segment straddles the merge turn >6.5 s (replay141)', () => {
-  const d = JSON.parse(readFileSync(`${CACHE}/replay141.json`, 'utf8'));
+corpusTest('symptom A: no HEAD-ON segment straddles the merge turn >6.5 s (replay141)', () => {
+  const d = loadCache('replay141');
   const kills = ((d.ledger || {}).gun_kills || []).map(k => k.t);
   const D = trackFeatures(d.keyframes.dave), O = trackFeatures(d.keyframes.opponent);
   const segs = segmentReplay(D, O, d.bullets, 'Dave', kills);
   for (const s of segs)
     assert.ok(!(s.regime === 'HEAD-ON' && s.end - s.start > 6.5), `long HEAD-ON ${s.start}-${s.end}`);
 });
-test('symptom B: 1-CIRCLE (radius) actually fires on a nose-to-nose corpus replay', () => {
+corpusTest('symptom B: 1-CIRCLE (radius) actually fires on a nose-to-nose corpus replay', () => {
   // v7: replay141's old 1C samples are rear-quarter captures -> OFFENSIVE PURSUIT
   // (OBFM outranks neutral labels per AT-38B). replay103 keeps a true high-aspect
   // nose-to-nose radius fight (corpus scan: 146 replays still produce 1-CIRCLE).
-  const d = JSON.parse(readFileSync(`${CACHE}/replay103.json`, 'utf8'));
+  const d = loadCache('replay103');
   const kills = ((d.ledger || {}).gun_kills || []).map(k => k.t);
   const D = trackFeatures(d.keyframes.dave), O = trackFeatures(d.keyframes.opponent);
   const segs = segmentReplay(D, O, d.bullets, 'Dave', kills);
   assert.ok(segs.some(s => s.regime === '1-CIRCLE (radius)'), '1-CIRCLE never fires');
 });
-test('symptom v7-1: dead-six rear-quarter parks are NOT 2-CIRCLE (replay141 seg 12/16 era)', () => {
-  const d = JSON.parse(readFileSync(`${CACHE}/replay141.json`, 'utf8'));
+corpusTest('symptom v7-1: dead-six rear-quarter parks are NOT 2-CIRCLE (replay141 seg 12/16 era)', () => {
+  const d = loadCache('replay141');
   const kills = ((d.ledger || {}).gun_kills || []).map(k => k.t);
   const D = trackFeatures(d.keyframes.dave), O = trackFeatures(d.keyframes.opponent);
   const segs = segmentReplay(D, O, d.bullets, 'Dave', kills);
@@ -193,8 +193,8 @@ test('symptom v7-1: dead-six rear-quarter parks are NOT 2-CIRCLE (replay141 seg 
   const def = segs.find(s => s.start >= 270 && s.end <= 286.3 && s.regime === 'DEFENSIVE BREAK');
   assert.ok(def, 'final defensive park not DEFENSIVE BREAK');
 });
-test('symptom G: post-kill crash drift is not classified (replay141 kill@286.2)', () => {
-  const d = JSON.parse(readFileSync(`${CACHE}/replay141.json`, 'utf8'));
+corpusTest('symptom G: post-kill crash drift is not classified (replay141 kill@286.2)', () => {
+  const d = loadCache('replay141');
   const kills = ((d.ledger || {}).gun_kills || []).map(k => k.t);
   const D = trackFeatures(d.keyframes.dave), O = trackFeatures(d.keyframes.opponent);
   const segs = segmentReplay(D, O, d.bullets, 'Dave', kills);
@@ -203,7 +203,7 @@ test('symptom G: post-kill crash drift is not classified (replay141 kill@286.2)'
 });
 
 test('hits-orthogonal: regime.js never reads hits (doctrine parity is engine-vs-engine)', () => {
-  const src = readFileSync(new URL('../static/regime.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/regime.js', import.meta.url), 'utf8');
   assert.ok(!/\.hits\b/.test(src), 'regime.js accesses .hits');
   assert.ok(!/\[['"]hits['"]\]/.test(src), "regime.js accesses ['hits']");
 });

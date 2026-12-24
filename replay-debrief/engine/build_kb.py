@@ -4,6 +4,7 @@ Shaw (Fighter Combat) + AT-38B (USAF TAC Air-to-Air Phase Manual) for the teachi
 replay app. Topic-driven: for each maneuver/principle/situation, pull tactical
 passages from both books with page citations. Output: doctrine_kb.json + .md.
 """
+import os
 import re, json
 
 def load_pages(path):
@@ -11,8 +12,8 @@ def load_pages(path):
     parts=re.split(r'===\s*PAGE\s*(\d+)\s*===', t)
     return {int(parts[i]):parts[i+1] for i in range(1,len(parts),2)}
 
-BOOKS={'shaw':load_pages('/opt/data/cache/scratch/shaw.txt'),
-       'at38':load_pages('/opt/data/cache/scratch/at38.txt')}
+BOOKS={'shaw':load_pages(os.path.join(os.environ.get('VFM_BOOKS', '.'), 'shaw.txt')),
+       'at38':load_pages(os.path.join(os.environ.get('VFM_BOOKS', '.'), 'at38.txt'))}
 
 # Tactical markers: STRONG doctrine-bearing cues (rules/mistakes/recs/principles).
 # 'best'/'error' removed — too loose (matched history/anecdotes).

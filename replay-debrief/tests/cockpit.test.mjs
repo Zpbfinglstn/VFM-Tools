@@ -2,24 +2,24 @@
 // Keyframe row = [t,x,y,z,vx,vy,vz,qx,qy,qz,qw]; quat (x,y,z,w), identity -> +z fwd.
 import test from 'node:test';
 import assert from 'node:assert';
-import { geometry, gunGate, GUN, bankDeg } from '../static/cockpit.js';
-import { setPerspective, getPerspective } from '../static/perspective.js';
-import { readFileSync } from 'node:fs';
+import { geometry, gunGate, GUN, bankDeg } from '../src/cockpit.js';
+import { setPerspective, getPerspective } from '../src/perspective.js';
+import { TH } from '../src/game-numbers.js';
+import { corpusTest, loadCache } from './paths.mjs';
 
 const IDENT = [0, 0, 0, 1];   // identity quat -> fwd [0,0,1]
 const YAW180 = [0, 1, 0, 0];  // -> fwd [0,0,-1] (verified in the head-on case)
 
 test('head-on: da~0, oa~0, lead small, gun off (range)', () => {
-  // v16: envelope is 1,220 m — the range-gate-off case moves out past it (1000 m
-  // would now be INSIDE the envelope and correctly light).
+  // the envelope is the measured 5,000 ft (1,524 m): the gate-off case sits just past it
   const data = { keyframes: {
     dave: [[0, 0, 0, 0, 0, 0, 50, ...IDENT]],
-    opponent: [[0, 0, 0, 1300, 0, 0, -50, ...YAW180]] } };
+    opponent: [[0, 0, 0, 1600, 0, 0, -50, ...YAW180]] } };
   const g = geometry(data, 0);
   assert.ok(Math.abs(g.da) < 1, `da=${g.da}`);
   assert.ok(Math.abs(g.oa) < 1, `oa=${g.oa}`);
   assert.ok(g.lead < 5, `lead=${g.lead}`);
-  assert.ok(!g.gunOn, 'rng 1300 > 1220 must gate off');
+  assert.ok(!g.gunOn, 'rng 1600 > 1524 must gate off');
 });
 
 test('beam-90: da~90±2', () => {
@@ -43,10 +43,11 @@ test('pursuit-lead: lead>3 and aim strictly beyond bandit pos', () => {
 });
 
 test('envelope gates: boundary determinism at the limits', () => {
-  assert.ok(gunGate(1219, 44, 17), 'inside all limits -> ON');
-  assert.ok(!gunGate(1221, 44, 17), 'range +1 over -> OFF');
-  assert.ok(!gunGate(1219, 46, 17), 'aspect over 45 -> OFF');
-  assert.ok(!gunGate(1219, 44, 19), 'lead over 18 -> OFF');
+  assert.equal(GUN.RANGE_M, Math.round(TH.GUN_EFFECTIVE_FT * 0.3048), 'HUD gun range = the coaching gun range');
+  assert.ok(gunGate(1523, 44, 17), 'inside all limits -> ON');
+  assert.ok(!gunGate(1525, 44, 17), 'range +1 over -> OFF');
+  assert.ok(!gunGate(1523, 46, 17), 'aspect over 45 -> OFF');
+  assert.ok(!gunGate(1523, 44, 19), 'lead over 18 -> OFF');
   assert.ok(gunGate(GUN.RANGE_M, GUN.ASPECT_LIMIT_DEG, GUN.LEAD_MAX_DEG),
             'exact limits inclusive (<=) -> ON');
 });
@@ -96,13 +97,12 @@ test('bankDeg: identity -> 0; roll about the nose axis -> the roll angle', () =>
   assert.equal(bankDeg({}), 0); // no dave track -> 0, no throw
 });
 
-test('v13 funnel: predictive rails always drawn, cues lock-gated, +/o/- collinear', () => {
-  const read = (n) => JSON.parse(readFileSync(new URL(`../cache/replays/${n}.json`, import.meta.url), 'utf8'));
+corpusTest('v13 funnel: predictive rails always drawn, cues lock-gated, +/o/- collinear', () => {
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   // replay201: predictive funnel on EVERY frame (no startup exemption — the
   // steady-turn arc is analytic), cues only inside the lock cone
-  const d201 = read('replay201');
+  const d201 = loadCache('replay201');
   for (let t = 0; t < 41; t += 0.25) {
     const g = geometry(d201, t);
     if (!g.dave) continue;
@@ -110,7 +110,7 @@ test('v13 funnel: predictive rails always drawn, cues lock-gated, +/o/- collinea
     if (g.eegsCues) assert.ok(g.radarLock, 'cues without lock');
   }
   // replay192 @ 18.4s: Gemini's video anchor — LOCK acquired, cues + collinearity
-  const d192 = read('replay192');
+  const d192 = loadCache('replay192');
   const g = geometry(d192, 18.4);
   assert.ok(g.radarLock, `expected LOCK at 18.4s (rng=${g.rng?.toFixed(0)} da=${g.da?.toFixed(1)})`);
   assert.ok(g.eegsCues, 'eegsCues on lock');
@@ -131,16 +131,18 @@ test('v13 funnel: predictive rails always drawn, cues lock-gated, +/o/- collinea
   // locked funnel truncates to 0.85s TOF (~20 rails at 24 samples over tau 0.10..0.85)
   assert.ok(g.funnel.length >= 18, `locked funnel truncated? ${g.funnel.length}`);
   // v14 ACM VERT/BORE anchors (Gemini's scrub frames are Pilot-2-view: flip).
-  // 40.4s az 25.2°/DA 25.1° -> VERT-unlocked (the frame where v13's missing
-  // `bs` crashed the HUD); 45.4s az 4.4° snaps into LOCK; 70.2s holds via the
-  // 1.5s edge-hold (az 13.0° outside strip, inside the hold cone — v16.1 §2
-  // widened it 18°->22°; DA 25.1° at 40.4s stays OUTSIDE it, anchors intact).
+  // 40.4s: target 25° off the nose at 2,475 ft, 1 s after sitting in the scan. The app
+  // used to drop the lock here and regain it 3 s later; the game's HUD holds LOCK with
+  // the target off the glass (v1.2.9 video, 35-40 s), so it must hold throughout 37-47 s.
+  // 55s: after a pass with him behind the wing line: unlocked, no cues, bandit drawn.
   const self0 = getPerspective().self;
   setPerspective(self0 === 'opponent' ? 'dave' : 'opponent');
   try {
-    const g40 = geometry(d192, 40.4);
-    assert.ok(!g40.radarLock, `40.4s must be VERT-unlocked (radarLock=${g40.radarLock})`);
-    assert.ok(!g40.eegsCues, 'no cues when unlocked');
+    for (let t = 37; t <= 47; t += 0.1) assert.ok(geometry(d192, t).radarLock, `lock dropped at ${t.toFixed(1)}s`);
+    assert.ok(!geometry(d192, 40.4).eegsCues, 'no gun chute at a target 25° off the nose');
+    const g55 = geometry(d192, 55);
+    assert.ok(!g55.radarLock, `55s must be VERT-unlocked (da=${g55.da.toFixed(0)})`);
+    assert.ok(!g55.eegsCues && g55.banditVisible, 'no cues when unlocked');
     assert.ok(geometry(d192, 45.4).radarLock, 'LOCK snap at 45.4s (az 4.4° in strip)');
     assert.ok(geometry(d192, 70.2).radarLock, 'edge-hold keeps LOCK at 70.2s');
     // v15: target-referenced locked chute — o rides dead-center inside the rails

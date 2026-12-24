@@ -9,10 +9,11 @@ import os
 import pytest
 
 import debrief_json as dj
+from paths import REPLAY194, needs_corpus, player_names
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(HERE, 'fixtures', 'sample_timeline.txt')
-REPLAY194 = '/workspace/Replays/replay194.vrb'
+
 
 
 @pytest.fixture(scope='module')
@@ -24,7 +25,7 @@ def fixture_text():
 def test_fixture_header(fixture_text):
     hdr = dj.parse_timeline(fixture_text)['header']
     assert hdr['dave_label'] == 'Dave'
-    assert hdr['opp_label'] == 'CDRM13-DFC'
+    assert hdr['opp_label'] == 'Bandit-A'
     assert hdr['dave_kfs'] == 396
     assert hdr['opp_kfs'] == 426
     assert hdr['end_t'] == 93.0
@@ -133,6 +134,24 @@ def test_extract_tracks_metaless_opponent():
     assert out['tracks']['opponent'] == {'eid': 15, 'label': '15', 'n_kfs': 1}
 
 
+def test_vri_verdict():
+    """v17 (review item 1): the game's draw verdict is parsed from .vri logEvents —
+    the engine's winner string only captures '<Team> wins!', so build() records
+    ledger['draw'] from here (same rule as src/library.js verdictOf)."""
+    ev = lambda msg: {'message': msg}
+    assert dj._vri_verdict({'logEvents': [ev('Match ended: Alpha wins!')]}) == {'winTeam': 0, 'draw': False}
+    assert dj._vri_verdict({'logEvents': [ev('Match ended: Bravo wins!')]}) == {'winTeam': 1, 'draw': False}
+    assert dj._vri_verdict({'logEvents': [ev('Match ended: Draw')]}) == {'winTeam': None, 'draw': True}
+    # the LAST verdict counts; other log lines are ignored; no verdict -> None
+    two = [ev('Match ended: Alpha wins!'), ev('Match ended: Draw')]
+    assert dj._vri_verdict({'logEvents': two}) == {'winTeam': None, 'draw': True}
+    assert dj._vri_verdict({'logEvents': [ev('Dave killed Bob with gun.'), ev('Match ended: Bravo wins!')]}) == {'winTeam': 1, 'draw': False}
+    assert dj._vri_verdict({'logEvents': []}) is None
+    assert dj._vri_verdict(None) is None
+    assert dj._vri_verdict({}) is None
+
+
+@needs_corpus
 @pytest.mark.slow
 def test_build_replay194():
     """Step-2 acceptance: build() on replay194 matches README §5 / hermes baseline."""
@@ -141,17 +160,19 @@ def test_build_replay194():
     led = rep['ledger']
     assert led['total_deaths'] == 2 and led['total_kills'] == 2
     assert led['counts_balanced'] is True
+    assert led['draw'] is False   # v17: verdict recorded; replay194 is not a draw
     assert len(led['confirmed']) == 1
     gk = led['confirmed'][0]
-    assert gk['killer'] == 'CDRM13-DFC' and gk['victim'] == 'Dave'
+    opp = next(n for n in player_names('replay194') if n != 'Dave')
+    assert gk['killer'] == opp and gk['victim'] == 'Dave'
     cl = gk['cluster']
-    assert cl is not None and cl['shooter_label'] == 'CDRM13-DFC'
+    assert cl is not None and cl['shooter_label'] == opp
     assert abs(cl['t'] - 80.8) < 1.5
     assert rep['timeline']['header']['dave_label'] == 'Dave'
     assert rep['tracks']['dave']['n_kfs'] == 396
     assert rep['tracks']['opponent']['n_kfs'] == 426
     assert len(rep['keyframes']['dave']) == 396
-    assert all(b['shooter'] in ('Dave', 'CDRM13-DFC') for b in rep['bullets'])
+    assert all(b['shooter'] in ('Dave', opp) for b in rep['bullets'])
     json.dumps(rep)  # fully JSON-serializable
 
 

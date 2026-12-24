@@ -176,5 +176,5 @@ def format_reconcile(rep):
     return "\n".join(L)
 
 if __name__ == '__main__':
-    p = sys.argv[1] if len(sys.argv) > 1 else '/workspace/Replays/replay194.vrb'
+    p = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays'), 'replay194.vrb')
     print(format_reconcile(reconcile(p)))

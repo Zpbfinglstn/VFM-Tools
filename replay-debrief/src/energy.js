@@ -11,7 +11,8 @@ const G = 9.81;                       // m/s² — Es denominator 2g (meters of 
 const FT = 3.28084;                   // display conversion m→ft (Dave: full-aviation units)
 const SELF_COLOR = '#44aaff';        // blue = self (app convention: tracers/readouts)
 const BANDIT_COLOR = '#ff6666';      // red = bandit
-const W = 232, H = 88, M = 10;       // graph box size + screen margin (px)
+const M = 10;                        // screen margin (px)
+const boxSize = v => ({ w: Math.min(280, Math.round(v.w * 0.62)), h: 112 });
 // v16.5.2 §C: multi-aircraft palette — friendly cyans/greens, hostiles oranges/reds
 const FRIENDLY_PALETTE = ['#7ec8ff', '#39c5cf', '#8ab4f8', '#56d364'];
 const HOSTILE_PALETTE  = ['#ff9671', '#e86f8c', '#f0883e', '#d2a8ff'];
@@ -102,10 +103,7 @@ export function drawEnergyGraph(ctx, data, t, view) {
   if (!s.self.length && !s.bandit.length && !(s.multi && s.multi.length)) return hook;
   const end = (((data.timeline || {}).header || {}).end_t) || t || 1;
   const { w, h } = view;
-  // shift left of #docpanel when the doctrine panel is open (right:0, 22rem wide)
-  const dp = typeof document !== 'undefined' ? document.getElementById('docpanel') : null;
-  const shift = dp && getComputedStyle(dp).display !== 'none' ? dp.offsetWidth + 14 : 0;
-  const x0 = w - W - M - shift, y0 = h - H - M;
+  const { w: W, h: H } = boxSize(view), x0 = w - W - M, y0 = h - H - M;
   let lo = Infinity, hi = -Infinity;
   if (s.multi) {   // v16.5.2 §C: autoscale across ALL plotted jets
     for (const item of s.multi) for (const p of item.pts) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
@@ -116,7 +114,7 @@ export function drawEnergyGraph(ctx, data, t, view) {
   const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const tt = Math.max(0, Math.min(t, end));
   const px = x0 + 6 + (tt / end) * (W - 12);
-  const py = e => y0 + 16 + (1 - (e - lo) / (hi - lo)) * (H - 30);
+  const py = e => y0 + 22 + (1 - (e - lo) / (hi - lo)) * (H - 40);
   const cur = { self: esOf((data.keyframes || {})[sl.self] || [], t).es,
                 bandit: sl.bandit ? esOf((data.keyframes || {})[sl.bandit] || [], t).es : null };
   ctx.save();
@@ -124,18 +122,18 @@ export function drawEnergyGraph(ctx, data, t, view) {
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(x0, y0, W, H, 6); else ctx.rect(x0, y0, W, H);
   ctx.fill(); ctx.stroke();
-  ctx.textAlign = 'left'; ctx.font = '9px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(207,224,245,0.75)'; ctx.fillText('ENERGY Es·ft', x0 + 6, y0 + 11);
-  ctx.fillStyle = SELF_COLOR; ctx.fillText(String(Math.round(cur.self * FT)), x0 + 80, y0 + 11);
-  let hx = 124;   // v16.5.2 §C: bandit Es only when a bandit resolved; (Np) tag on multi
-  if (cur.bandit != null) {
-    ctx.fillStyle = BANDIT_COLOR; ctx.fillText('/ ' + String(Math.round(cur.bandit * FT)), x0 + hx, y0 + 11);
-    hx += 52;
-  }
-  if (s.multi) { ctx.fillStyle = 'rgba(207,224,245,0.6)'; ctx.fillText(`(${s.multi.length}p)`, x0 + hx, y0 + 11); }
-  ctx.font = '8px system-ui, sans-serif'; ctx.fillStyle = 'rgba(207,224,245,0.45)';
-  ctx.fillText(String(Math.round(hi * FT)), x0 + W - 34, y0 + 24);
-  ctx.fillText(String(Math.round(lo * FT)), x0 + W - 34, y0 + H - 16);
+  const num = e => Math.round(e * FT).toLocaleString('en-US');
+  ctx.textAlign = 'left'; ctx.font = '12px system-ui, sans-serif';
+  let hx = x0 + 7;   // one line, each part placed after the last
+  const put = (txt, color) => { ctx.fillStyle = color; ctx.fillText(txt, hx, y0 + 15); hx += ((ctx.measureText && ctx.measureText(txt).width) || txt.length * 6.5) + 10; };
+  put('Energy, ft', '#b9c5d6');
+  put('you ' + num(cur.self), SELF_COLOR);
+  if (cur.bandit != null) put((s.multi ? '' : 'bandit ') + num(cur.bandit), BANDIT_COLOR);   // multi: only when a bandit resolved
+  if (s.multi) put(`${s.multi.length} jets`, '#b9c5d6');
+  ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#93a1b6'; ctx.textAlign = 'right';   // axis range
+  ctx.fillText(num(hi), x0 + W - 6, y0 + 31);
+  ctx.fillText(num(lo), x0 + W - 6, y0 + H - 6);
+  ctx.textAlign = 'left';
   const line = (pts, color, width, alpha) => {
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.globalAlpha = alpha;
     ctx.beginPath();
@@ -153,7 +151,7 @@ export function drawEnergyGraph(ctx, data, t, view) {
     line(s.self, SELF_COLOR, 1.5, 1.0); line(s.bandit, BANDIT_COLOR, 1.5, 1.0);
   }
   ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1;   // playhead
-  ctx.beginPath(); ctx.moveTo(px, y0 + 16); ctx.lineTo(px, y0 + H - 12); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(px, y0 + 22); ctx.lineTo(px, y0 + H - 18); ctx.stroke();
   if (s.multi) {
     for (const item of s.multi) {   // dots only on ACTIVE tracks
       if (!isTrackActive(data, item.tr, item.kfs, t)) continue;
@@ -167,8 +165,8 @@ export function drawEnergyGraph(ctx, data, t, view) {
       ctx.fillStyle = BANDIT_COLOR; ctx.beginPath(); ctx.arc(px, py(cur.bandit), 2.5, 0, 7); ctx.fill();
     }
   }
-  ctx.fillStyle = 'rgba(207,224,245,0.4)'; ctx.font = '7.5px system-ui, sans-serif';
-  ctx.fillText('computed from telemetry', x0 + 6, y0 + H - 4);   // mandate: label computed cues
+  ctx.fillStyle = '#93a1b6'; ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText('worked out from height and speed', x0 + 7, y0 + H - 6);   // mandate: label computed cues
   ctx.restore();
   hook.drawn = true; hook.esSelf = cur.self; hook.esBandit = cur.bandit;
   hook.min = lo; hook.max = hi; hook.box = [x0, y0, W, H]; hook.t = tt;

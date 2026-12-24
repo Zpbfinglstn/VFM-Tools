@@ -1,24 +1,14 @@
-// Phase E1: upload-first launch flow. Standalone (file://) shows this screen —
-// nothing preloaded (Dave's privacy requirement). Dev (http://) auto-loads the
-// cache instead, so the 27-case harness is untouched; ?upload=1 forces this screen
-// for the 3 E1 harness cases. Parses a user .vrb in-browser (vrbparse.js), gates
-// on 1v1, maps to the in-memory cache shape, and suppresses the doctrine/lessons
-// analysis on raw-.vrb uploads (engine-computed annotations aren't available) with
-// a visible badge. A processed debrief (.json) imports at full fidelity.
-import { state, render, replayHooks, camDefaults } from './app.js';
-import { parseVrb, mergeVri, pickTracks, nearestAt, classifyAircraft, classifyProjectiles, inferShooter } from './vrbparse.js';
-import { computeAndAttach } from './doctrine-engine.js';
-import { getPerspective, setPerspective, isMulti, listPlayers } from './perspective.js';
-import { SETTINGS } from './settings.js';
-
-let screen = null, badge = null;
-
-function el(tag, attrs, kids) {
-  const e = document.createElement(tag);
-  for (const k in attrs) { if (k === 'text') e.textContent = attrs[k]; else e.setAttribute(k, attrs[k]); }
-  for (const c of kids || []) e.appendChild(c);
-  return e;
-}
+// Replay files in: the .vrb/.vri -> in-memory conversion, folder/file/drop handling and the
+// start screen. Nothing is preloaded except the bundled demos and nothing leaves the page.
+// Files go into the library (libview.js), which keeps handles only; a replay is parsed when
+// it is opened, through app.js loadReplay() like every other source.
+import { state, replayHooks } from './state.js';
+import { loadReplay } from './app.js';
+import { parseVrb, mergeVri, pickTracks, classifyAircraft, classifyProjectiles, inferShooter, shooterOf } from './vrbparse.js';
+import { TH } from './game-numbers.js';
+import { pairFiles } from './library.js';
+import { addToLibrary, openFirst, findEntry, entryTitle, onLibraryChange, metaFromData } from './libview.js';
+import { h, icon, iconBtn, toast, popover, setLayer } from './ui.js';
 
 // v16.4.3 (Gemini §6): derive gun_kills from hit clusters — raw .vrb uploads never
 // populated ledger.gun_kills, so segmentReplay analysed tumbling wrecks past the
@@ -84,8 +74,7 @@ function deriveGunKills(parsed, bullets, hits, ledger, ids) {   // v16.4.5: ids 
 // are empty: scene + telemetry + visuals work, analysis shows nothing (suppressed).
 function toCacheShape(parsed, vri, name) {
   // engine attribution (regime.py:126-166): dave = track labeled 'dave', opponent =
-  // smallest closest-approach; bullets get nearest-muzzle shooters (E2 tracers color
-  // by shooter on the raw-.vrb path too)
+  // smallest closest-approach; each round goes to the jet whose nose it left (shooterOf)
   const [dave, opp] = pickTracks(parsed.tracks);
   const named = tr => (tr ? (tr.meta ? String(tr.meta[1]) : String(tr.eid)) : null);
   const kf = tr => (tr ? tr.kfs : []);
@@ -126,25 +115,9 @@ function toCacheShape(parsed, vri, name) {
     : times0;
   const endT = times.length ? Math.max(...times) : endT0;
   const bullets = parsed.events.filter(e => e.tidx === 3).map(e => {
-    const dist = (tr, i) => (i < 0 ? Infinity
-      : Math.hypot(e.pos[0] - tr.kfs[i][1], e.pos[1] - tr.kfs[i][2],
-                   e.pos[2] - tr.kfs[i][3]));
-    let shooter = null;
-    if (multi) {
-      // v16.5: nearest AIRCRAFT within 100 m of the bullet at fire time, else null
-      // (8-ship lobbies make nearest-muzzle guessing worse than honest silence).
-      let best = null, bestD = Infinity;
-      for (const tr of aircraft) {
-        const d = dist(tr, nearestAt(tr.kfs, e.t));
-        if (d < bestD) { bestD = d; best = tr; }
-      }
-      shooter = best && bestD <= 100 ? named(best) : null;
-    } else {
-      shooter = dave && opp
-        ? (dist(dave, nearestAt(dave.kfs, e.t)) <= dist(opp, nearestAt(opp.kfs, e.t))
-          ? named(dave) : named(opp))
-        : null;
-    }
+    // in a duel one of the two fired it; in a lobby a round that fits nobody's nose stays unknown
+    const w = shooterOf(e, multi ? aircraft : [dave, opp].filter(Boolean));
+    const shooter = w && (!multi || w.off <= TH.SHOOTER_MAX_OFF_DEG) ? named(w.jet) : null;
     return { pos: e.pos, vel: e.vel, t: e.t, shooter, endT: e.endT };
   });
   const hits = parsed.events.filter(e => e.tidx === 5)
@@ -173,545 +146,195 @@ function toCacheShape(parsed, vri, name) {
   };
 }
 
-function showBadge(msg) {
-  if (!badge) {
-    badge = el('div', { id: 'vfm-multi-badge' });
-    badge.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);' +
-      'background:#d29922;color:#1a1206;padding:4px 12px;border-radius:6px;font-weight:600;' +
-      'z-index:60;box-shadow:0 2px 8px rgba(0,0,0,.5)';
-    document.body.appendChild(badge);
-  }
-  badge.textContent = msg;
-  badge.style.display = 'block';
-}
-
-// Bug 2: a visible toast that works even when the upload screen is hidden (after the
-// first load, fail()'s #vfm-upload-err lives on the hidden screen -> silent failures).
-function showToast(msg, isErr) {
-  let t = document.getElementById('vfm-toast');
-  if (!t) {
-    t = document.createElement('div');
-    t.id = 'vfm-toast';
-    t.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);' +
-      'padding:6px 14px;border-radius:6px;font-weight:600;z-index:70;' +
-      'box-shadow:0 2px 8px rgba(0,0,0,.5);max-width:80vw;text-align:center';
-    document.body.appendChild(t);
-  }
-  t.textContent = msg;
-  t.style.background = isErr ? '#d23b3b' : '#d29922';
-  t.style.color = isErr ? '#fff' : '#1a1206';
-  t.style.display = 'block';
-  clearTimeout(t._t);
-  t._t = setTimeout(() => { t.style.display = 'none'; }, isErr ? 6000 : 3000);
-}
-
-async function loadVrb(vrbFile, vriFile) {
-  const buf = await vrbFile.arrayBuffer();
-  let parsed;
-  try { parsed = parseVrb(buf); }
-  catch (err) { fail(`parse failed: ${err.message}`); return; }
-  let vri = null;
-  if (vriFile) { try { vri = JSON.parse(await vriFile.text()); } catch { vri = null; } }
-  const data = toCacheShape(parsed, vri, vrbFile.name.replace(/\.vrb$/i, ''));
-  // v16.2 §1: single-file .vrb joins the Custom Replays group (was: invisible in the
-  // dropdown until a folder load repopulated it).
-  registerReplay({ name: data.name, data, gated: data._oneVOne === false,
-                   playerCount: data._playerCount });
-  populateDropdown();
-  ensureBadgeListener();
-  adopt(data);
-}
-
-function adopt(data) {
-  // v7: timelines carry schema < 3 (v6 caches, raw uploads) — recompute once on load;
-  // recompute with the v6 classifier on load so demo replays never show stale segments.
-  // computeAndAttach stamps schema: 2, so this runs at most once per replay.
-  // v16.5: computeAndAttach itself no-ops on _oneVOne === false (multi-aircraft
-  // lobbies carry no 1v1 doctrine) — segments stay [] and Coach/Lessons render
-  // the lobby scoreboard + kill feed instead.
-  // v16.5.1: reset perspective BEFORE the recompute — a stale 'p2' from a previous
-  // lobby has no track here and used to throw inside trackFeatures (viewer froze).
-  const validPlayers = listPlayers(data).map(p => p.id);
-  if (validPlayers.length && !validPlayers.includes(getPerspective().self)) {
-    setPerspective(validPlayers[0], validPlayers);
-  }
-  if (isMulti(data)) SETTINGS.cameraFocus = 'self';
-  if (typeof syncCamFocusBtn === 'function') syncCamFocusBtn();
-  if (data._oneVOne !== false && data.timeline && ((data.timeline.schema || 1) < 10 || !(data.timeline.segments || []).length)) // v16.4.4: schema-10 timelines recompute (gun-card gate + strict eid damage)
-    computeAndAttach(data);
-  state.data = data;
-  state.replayName = data.name;
-  // F3b: registerReplay owns the index list; ensure the current replay is present
-  // (E1 single-file path never calls registerReplay, so append-if-missing here).
-  if (!state.indexEntries.some(x => x.name === data.name))
-    state.indexEntries.push({ name: data.name, duration: data.timeline.header.end_t });
-  if (screen) screen.style.display = 'none';
-  if (data._oneVOne === false) showBadge('MULTI-AIRCRAFT — analysis suppressed');
-  else if (badge) badge.style.display = 'none';
-  state.t = 0;
-  if (replayHooks.onReplayLoaded) replayHooks.onReplayLoaded();
-  if (typeof window !== 'undefined')  // E1 harness parity hook (parsed vs cache)
-    window.__vfmUpload = { kfD: data.keyframes.dave.length,
-                           kfO: data.keyframes.opponent.length,
-                           oneVOne: data._oneVOne, playerCount: data._playerCount };
-  camDefaults(); // frame the uploaded replay (yaw/pitch/zoom + ext-based dist)
-  render();
-  if (replayHooks.onReplayReady) replayHooks.onReplayReady(); // v16.2 §1: 'View as:' populates on direct upload
-}
-
-function fail(msg) {
-  const err = screen && screen.querySelector('#vfm-upload-err');
-  if (err) { err.textContent = msg; err.style.display = 'block'; }
-  showToast(msg, true); // Bug 2: visible even after the upload screen is hidden
-}
-
 // F3b (Dave item 6): pure folder/set parser — filter .vrb, pair .vri by BASENAME
-// (missing -> mergeVri's labeled-track fallback, no gate data), per-replay 1v1 gate
-// + EXACT-match jetType (toCacheShape/pickTracks, f-15destroyer trap intact).
+// (missing -> mergeVri's labeled-track fallback, no gate data), per-replay 1v1 gate.
 // entries = [{name, file}] where file has arrayBuffer()/text() (File, or a resolved
 // FileSystemFileHandle). Pure: no DOM / app state at call time -> node-testable.
 export async function parseReplaySet(entries) {
-  const ents = entries.map(e => ({ name: e.name, file: e.file || e })); // File OR {name,file}
-  const vrbs = ents.filter(e => /\.vrb$/i.test(e.name));
-  const vri = new Map();
-  for (const e of ents) {
-    const m = /^([\s\S]*)\.vri$/i.exec(e.name);
-    if (m) vri.set(m[1].toLowerCase(), e.file);
-  }
   const out = [];
-  for (const e of vrbs) {
-    const base = e.name.replace(/\.vrb$/i, '');
-    let parsed;
-    try { parsed = parseVrb(await e.file.arrayBuffer()); }
+  for (const e of pairFiles(entries.map(x => ({ name: x.name, path: x.path, file: x.file || x })))) {
+    let data;
+    try { data = await parseEntry(e); }
     catch { continue; } // unparseable .vrb -> skip (badge/fail handled by caller)
-    const vf = vri.get(base.toLowerCase()) || null;
-    let vj = null;
-    if (vf) { try { vj = JSON.parse(await vf.text()); } catch { vj = null; } }
-    const data = toCacheShape(parsed, vj, base);
-    out.push({ name: base, data, gated: data._oneVOne === false,
-               playerCount: data._playerCount });
+    out.push({ name: e.name, data, gated: data._oneVOne === false, playerCount: data._playerCount });
   }
   return out;
 }
 
-// ---- F3b (Dave item 6): in-viewer replay loading -----------------------------
-// Registry of loaded replays. Each gets a runtime-injected `vfm-data-<name>` JSON
-// tag so app.js's FROZEN loadReplay loads it via embeddedReplay() (no cache fetch,
-// no async co-listener clobber — works file:// and http). The dropdown change ->
-// load wiring is app.js's existing listener (fed by the tag); upload.js adds only
-// the badge/hook listener. Folder picker (showDirectoryPicker) is primary + file://-
-// capable; the multi-file input is the non-Chromium + headless-testable fallback.
-const loaded = new Map(); // name -> {data, gated, playerCount}
-let badgeListener = null;
-
-function registerReplay(r) {
-  loaded.set(r.name, r);
-  let tag = document.getElementById('vfm-data-' + r.name);
-  if (!tag) {
-    tag = document.createElement('script');
-    tag.type = 'application/json';
-    tag.id = 'vfm-data-' + r.name;
-    document.body.appendChild(tag);
-  }
-  tag.textContent = JSON.stringify(r.data);
-  const ent = { name: r.name, duration: r.data.timeline.header.end_t };
-  const i = state.indexEntries.findIndex(x => x.name === r.name);
-  if (i >= 0) state.indexEntries[i] = ent; else state.indexEntries.push(ent);
+// Read and parse one library entry ({name, vrb, vri} files). Throws on a bad .vrb.
+export async function parseEntry(e) {
+  const parsed = parseVrb(await e.vrb.arrayBuffer());
+  let vj = null;
+  if (e.vri) { try { vj = JSON.parse(await e.vri.text()); } catch { vj = null; } }
+  return toCacheShape(parsed, vj, e.name);
 }
 
-// v16.1 §3.2: bundled demo names from the embedded index tag (empty in dev builds)
-function bundledNames() {
-  const tag = document.getElementById('vfm-index');
-  if (!tag) return [];
-  try { return (JSON.parse(tag.textContent).replays || []).map(r => r.name); }
-  catch (e) { return []; }
+// ---- opening replays from files ------------------------------------------------------
+// The library keeps File handles, not data: a replay is parsed when it is opened. The last
+// few stay in memory so stepping back and forth is instant.
+const RECENT = 4;
+const recent = new Map(); // entry -> data
+async function entryData(e) {
+  let data = e.data || recent.get(e);
+  if (!data) try { data = await parseEntry(e); } catch (err) { e.bad = err.message; throw err; }
+  recent.delete(e);
+  if (!e.data) recent.set(e, data);
+  while (recent.size > RECENT) recent.delete(recent.keys().next().value);
+  window.__vfmUpload = { kfD: data.keyframes.dave.length, kfO: data.keyframes.opponent.length,   // harness hook
+    oneVOne: data._oneVOne, playerCount: data._playerCount };
+  return data;
 }
 
-// v16.1 §3.2: keep bundled entries in state.indexEntries (K/D readouts; the
-// custom<->bundled switch never loses either group).
-function syncBundledIndex() {
-  const tag = document.getElementById('vfm-index');
-  if (!tag) return;
-  try {
-    for (const r of JSON.parse(tag.textContent).replays || [])
-      if (!state.indexEntries.some(x => x.name === r.name))
-        state.indexEntries.push({ name: r.name, duration: r.duration });
-  } catch (e) { /* malformed index -> skip */ }
-}
+let screen = null, status = null, back = null;
+function fail(msg) { toast(msg, true); if (status) { status.textContent = msg; status.className = 'is-err'; } }
+function busy(msg) { if (status) { status.textContent = msg; status.className = ''; } }
 
-function populateDropdown() {
-  const sel = document.getElementById('replay');
-  if (!sel) return;
-  syncBundledIndex();
-  const cur = sel.value;
-  sel.innerHTML = '';
-  // v16.1 §3.2: two optgroups — custom uploads AND bundled demos stay selectable
-  // (was: custom-only, wiping the bundled list on first upload — Gemini finding).
-  const custom = [...loaded.keys()];
-  const bundled = bundledNames().filter(n => !loaded.has(n));
-  const group = (label, names) => {
-    if (!names.length) return;
-    const g = document.createElement('optgroup');
-    g.label = label;
-    for (const name of names) {
-      const o = document.createElement('option');
-      o.value = name; o.textContent = name;
-      g.appendChild(o);
-    }
-    sel.appendChild(g);
-  };
-  group('Custom Replays', custom);
-  group('Bundled Demos', bundled);
-  const all = [...custom, ...bundled];
-  sel.value = all.includes(cur) ? cur : (all[0] || '');
-}
-
-function ensureBadgeListener() {
-  const sel = document.getElementById('replay');
-  if (!sel || badgeListener) return;
-  badgeListener = () => {
-    const r = loaded.get(sel.value);
-    if (!r) return;
-    if (r.gated) showBadge('MULTI-AIRCRAFT — analysis suppressed');
-    else if (badge) badge.style.display = 'none';
-    if (typeof window !== 'undefined')
-      window.__vfmUpload = { kfD: r.data.keyframes.dave.length,
-                             kfO: r.data.keyframes.opponent.length,
-                             oneVOne: !r.gated, playerCount: r.data._playerCount };
-  };
-  sel.addEventListener('change', badgeListener);
-}
-
-async function loadSet(entries) {
-  let set;
-  try { set = await parseReplaySet(entries); }
-  catch (e) { fail(`load failed: ${e.message}`); return; }
-  if (!set.length) { fail('no parseable .vrb in selection'); return; }
-  for (const r of set) registerReplay(r);
-  populateDropdown();
-  ensureBadgeListener();
-  adopt((set.find(r => !r.gated) || set[0]).data); // first non-gated, else first
-}
-
-function fallbackToFiles() {
-  // v16.1 §3.1: prefer the webkitdirectory folder input — whole-folder selection
-  // stays available mid-replay and on file:// where showDirectoryPicker is absent
-  // or throws SecurityError. Plain multi-file input only as last resort.
-  const fi = document.getElementById('vmbfolder');
-  if (fi) { fi.click(); return; }
-  const mi = document.getElementById('vmbfile');
-  if (mi) mi.click();
-  else showToast('file picker unavailable — use the upload screen inputs', true);
-}
-
-async function openFolder() {
-  if (typeof window !== 'undefined' && window.showDirectoryPicker) {
-    let dir;
-    try {
-      dir = await window.showDirectoryPicker();
-    } catch (e) {
-      // Bug 2: only a genuine cancel is a no-op; a real failure must be visible and
-      // fall back to the file input (was: every error silently swallowed as "cancel").
-      if (e && e.name === 'AbortError') return;
-      showToast(`folder picker failed: ${(e && e.message) || e} — using file picker`, true);
-      fallbackToFiles();
-      return;
-    }
-    try {
-      const entries = [];
-      for await (const h of dir.values())
-        if (/\.(vrb|vri)$/i.test(h.name)) {
-          const f = await h.getFile();
-          entries.push({ name: f.name, file: f });
-        }
-      if (entries.length) await loadSet(entries);
-      else showToast('no .vrb/.vri files in that folder', true);
-    } catch (e) {
-      showToast(`folder read failed: ${(e && e.message) || e}`, true);
-    }
-  } else {
-    fallbackToFiles();
-  }
-}
-
-function injectLoadControl(multiIn) {
-  const bar = document.getElementById('topbar');
-  if (!bar || document.getElementById('vfm-loadreplays')) return;
-  const btn = el('button', { text: 'Load replays…', id: 'vfm-loadreplays' });
-  btn.style.cssText = 'background:var(--surface,#1a2035);color:#cfe0f5;border:1px solid ' +
-    'var(--border,#2a3050);border-radius:6px;padding:2px 10px;font:inherit;cursor:pointer';
-  // v16.1 §3.2: dropdown menu replaces the single openFolder click — bundled
-  // demos stay reachable mid-replay (Gemini: custom uploads wiped the list).
-  let menu = null, keyH = null, ptrH = null;
-  const closeMenu = () => {
-    if (!menu) return;
-    menu.remove(); menu = null;
-    if (keyH) { document.removeEventListener('keydown', keyH, true); keyH = null; }
-    if (ptrH) { document.removeEventListener('pointerdown', ptrH, true); ptrH = null; }
-  };
-  const item = (text, fn) => {
-    const b = el('button', { text });
-    b.style.cssText = 'display:block;width:100%;text-align:left;background:transparent;' +
-      'color:#cfe0f5;border:0;border-radius:5px;padding:7px 12px;font:inherit;' +
-      'cursor:pointer;white-space:nowrap';
-    b.addEventListener('mouseenter', () => { b.style.background = '#1f2b47'; });
-    b.addEventListener('mouseleave', () => { b.style.background = 'transparent'; });
-    b.addEventListener('click', () => { closeMenu(); fn(); });
-    return b;
-  };
-  btn.addEventListener('click', () => {
-    if (menu) { closeMenu(); return; }
-    menu = el('div', { id: 'vfm-load-menu' });
-    menu.style.cssText = 'position:fixed;z-index:60;background:#131a2e;border:1px solid ' +
-      '#2a3050;border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.5);padding:4px;min-width:230px';
-    const r = btn.getBoundingClientRect();
-    menu.style.top = (r.bottom + 4) + 'px';
-    menu.style.left = Math.min(r.left, Math.max(4, window.innerWidth - 260)) + 'px';
-    menu.append(
-      item('Open Replay Folder…', openFolder),
-      item('Select Replay Files (.vrb / .vri / .json)…', () => multiIn.click()));
-    if (document.getElementById('vfm-index'))
-      menu.append(item('▶ Watch Bundled Demos', async () => {
-        if (screen) screen.style.display = 'none';
-        syncBundledIndex();
-        const customEnts = state.indexEntries.filter(x => loaded.has(x.name));
-        if (window.APP && window.APP.loadIndex) await window.APP.loadIndex();
-        for (const ce of customEnts) // loadIndex resets indexEntries to bundled-only
-          if (!state.indexEntries.some(x => x.name === ce.name)) state.indexEntries.push(ce);
-        populateDropdown(); // re-add the Custom group when uploads exist
-      }));
-    document.body.appendChild(menu);
-    // mutually exclusive with help/lessons/settings panels (they close on any
-    // vfm-panel-open whose detail isn't theirs)
-    window.dispatchEvent(new CustomEvent('vfm-panel-open', { detail: 'loadmenu' }));
-    keyH = ev => { if (ev.key === 'Escape') closeMenu(); };
-    ptrH = ev => { if (menu && !menu.contains(ev.target) && ev.target !== btn) closeMenu(); };
-    document.addEventListener('keydown', keyH, true);
-    document.addEventListener('pointerdown', ptrH, true);
-  });
-  bar.appendChild(btn);
-}
-
-// ---- v4 (Gemini pass 3): glassmorphic landing card + HTML5 drag-and-drop --------
-// Asset resolution: standalone build injects window.ASSETS = {hero, emblem,
-// dropzone} as data URIs; dev server serves /static/assets/*. The relative
-// fallback never fires in the artifact (ASSETS always present there).
-const ASSET = (typeof window !== 'undefined' && window.ASSETS) || {};
-const assetUrl = name => ASSET[name] || `/static/assets/${name}.jpg`;
-
-// Folder drops: walk webkit entries recursively (entries API is the only way to
-// read dropped directories); plain files fall back to DataTransfer.files.
-async function filesFromDataTransfer(dt) {
-  const out = [];
-  const entries = [...((dt && dt.items) || [])]
-    .filter(it => it.kind === 'file' && typeof it.webkitGetAsEntry === 'function')
-    .map(it => it.webkitGetAsEntry()).filter(Boolean);
-  async function walk(entry) {
-    if (entry.isFile) {
-      const f = await new Promise((res, rej) => entry.file(res, rej));
-      out.push({ name: f.name, file: f });
-    } else if (entry.isDirectory) {
-      const reader = entry.createReader();
-      let batch;
-      do {
-        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-        for (const ent of batch) await walk(ent);
-      } while (batch.length);
-    }
-  }
-  for (const e of entries) await walk(e);
-  if (!out.length && dt && dt.files) for (const f of dt.files) out.push({ name: f.name, file: f });
-  return out;
-}
-
-async function handleDrop(dt) {
-  const ents = (await filesFromDataTransfer(dt)).filter(e => /\.(vrb|vri|json)$/i.test(e.name));
-  if (!ents.length) { fail('no .vrb/.vri/.json files in that drop'); return; }
-  const vrbs = ents.filter(e => /\.vrb$/i.test(e.name));
-  const jsons = ents.filter(e => /\.json$/i.test(e.name));
-  if (vrbs.length === 1 && jsons.length === 0) {
-    const base = vrbs[0].name.replace(/\.vrb$/i, '');
-    const vri = ents.find(e => e.name.toLowerCase() === base.toLowerCase() + '.vri');
-    await loadVrb(vrbs[0].file, vri ? vri.file : null);
+const EXT = /\.(vrb|vri)$/i, JSON_EXT = /\.(json|csv|txt)$/i;
+// files: [{name, path, file}] from any picker or a drop
+async function addFiles(files) {
+  const imports = files.filter(f => JSON_EXT.test(f.name)), pairs = pairFiles(files.filter(f => EXT.test(f.name)));
+  if (!pairs.length && !imports.length) {
+    fail(files.some(f => /\.vri$/i.test(f.name)) ? 'Those are only .vri score files. Add the .vrb files with the same names.' : 'No replay files (.vrb) found there.');
     return;
   }
-  const setEnts = ents.filter(e => /\.(vrb|vri)$/i.test(e.name));
-  if (setEnts.length) { await loadSet(setEnts); return; }
-  if (jsons.length) {  // json-only drop: adopt the last one
-    try { adopt(JSON.parse(await jsons[jsons.length - 1].file.text())); }
-    catch (e) { fail(`import failed: ${e.message}`); }
+  busy(`Reading ${pairs.length + imports.length} replay${pairs.length + imports.length === 1 ? '' : 's'}`);
+  const t0 = performance.now();
+  for (const f of pairs.length ? [] : imports) { // a processed debrief, exported by the toolchain
+    try {
+      const data = JSON.parse(await f.file.text());
+      if (!data || !data.keyframes || !data.timeline || !data.timeline.header) throw new Error('not a processed debrief');
+      pairs.push({ name: String(data.name || f.name.replace(JSON_EXT, '')), path: '', vrb: null, vri: null, data, meta: metaFromData(data) });
+    } catch (e) { fail(`Import failed: ${e.message}`); return; }
   }
+  const added = await addToLibrary(pairs);
+  window.__vfmLibrary = { files: pairs.length, ms: Math.round(performance.now() - t0) };   // harness hook
+  busy('');
+  if (await openFirst(added)) hideStart();
 }
 
-export function initUpload() {
-  if (screen) { screen.style.display = 'flex'; return; }
-  screen = el('div', { id: 'vfm-upload' });
-  screen.style.cssText = 'position:fixed;inset:0;background:#0b1020;color:#cfe0f5;' +
-    'display:flex;align-items:center;justify-content:center;z-index:50;' +
-    'font:15px/1.5 system-ui,sans-serif;overflow:auto;' +
-    'background-image:radial-gradient(1200px 600px at 50% 30%, rgba(40,80,160,0.18), transparent 70%)';
-  // hidden inputs keep their ids (harness DOM.setFileInputFiles targets them)
-  // v5 phase 3: NO strict accept attrs — iOS/Android file pickers gray out
-  // unknown extensions; validation happens in JS (EXT_RE) instead.
-  const multiIn = el('input', { type: 'file', id: 'vmbfile', multiple: '' });
-  const vrbIn = el('input', { type: 'file', id: 'vrbfile' });
-  const vriIn = el('input', { type: 'file', id: 'vrifile' });
-  const jsonIn = el('input', { type: 'file', id: 'jsonfile' });
-  // v16.1 §3.1: whole-folder fallback input — webkitdirectory works on file://
-  // where showDirectoryPicker throws SecurityError (#vmbfile can't pick folders).
-  const folderIn = el('input', { type: 'file', id: 'vmbfolder', multiple: '' });
-  folderIn.setAttribute('webkitdirectory', '');
-  folderIn.setAttribute('directory', '');
-  const EXT_VRB = /\.vrb$/i, EXT_VRI = /\.vri$/i, EXT_JSON = /\.(json|csv|txt)$/i;
-  for (const inp of [multiIn, vrbIn, vriIn, jsonIn, folderIn]) inp.style.display = 'none';
-  const err = el('div', { id: 'vfm-upload-err' });
-  err.style.cssText = 'color:#ff6666;display:none;max-width:52ch;margin:10px auto 0';
+function hideStart() { screen.hidden = true; setLayer('start', false); }
+function showStart() { back.hidden = !state.data; screen.hidden = false; setLayer('start', true); screen.scrollTop = 0; }
 
-  const card = el('div');
-  card.style.cssText = 'width:min(880px,94vw);background:rgba(13,21,38,0.92);' +
-    'border:1px solid rgba(120,165,255,0.18);border-radius:14px;' +
-    'box-shadow:0 24px 64px rgba(0,0,0,0.6);overflow:hidden;text-align:center;' +
-    'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)';
-  // hero banner with bottom gradient fade into the card body
-  const heroWrap = el('div');
-  heroWrap.style.cssText = 'position:relative';
-  const hero = el('img', { src: assetUrl('hero'), alt: '' });
-  hero.style.cssText = 'width:100%;display:block;object-fit:cover;object-position:center;max-height:300px';
-  hero.onerror = () => { hero.remove(); heroWrap.style.background =
-    'radial-gradient(400px 160px at 50% 40%, rgba(68,170,255,0.25), transparent 70%)'; };
-  const fade = el('div');
-  fade.style.cssText = 'position:absolute;inset:0;pointer-events:none;' +
-    'background:linear-gradient(to bottom, transparent 40%, #0d1526 100%)';
-  heroWrap.append(hero, fade);
+const asList = input => [...input.files].map(f => ({ name: f.name, path: f.webkitRelativePath || '', file: f }));
 
-  const body = el('div');
-  body.style.cssText = 'padding:6px 26px 26px;margin-top:-28px;position:relative';
-  const title = el('div', { text: "Dave's VFM Replay Debrief" });
-  title.style.cssText = 'font-size:22px;font-weight:700;letter-spacing:.02em';
-  const idxTag = document.getElementById('vfm-index'); // v4: standalone demo bundle
-  const sub = el('div', { text: idxTag
-    ? 'Tactical flight replay analysis — demo replays bundled, or drop in your own.'
-    : 'Tactical flight replay analysis — nothing is preloaded.' });
-  sub.style.cssText = 'opacity:.75;max-width:52ch;margin:4px auto 16px';
-
-  // dropzone: dashed radar-reticle border, faint cropped graphic behind (vignette-masked)
-  const dz = el('div', { id: 'vfm-dropzone' });
-  dz.style.cssText = 'position:relative;border:2px dashed rgba(120,165,255,0.35);' +
-    'border-radius:12px;padding:26px 20px;transition:border-color .15s, box-shadow .15s';
-  const dzBg = el('img', { src: assetUrl('dropzone'), alt: '' });
-  dzBg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;' +
-    'object-position:center;opacity:0.16;pointer-events:none;' +
-    '-webkit-mask-image:radial-gradient(closest-side, #000 55%, transparent 100%);' +
-    'mask-image:radial-gradient(closest-side, #000 55%, transparent 100%)';
-  dzBg.onerror = () => dzBg.remove();
-  const btnRow = el('div');
-  btnRow.style.cssText = 'display:flex;gap:10px;justify-content:center;flex-wrap:wrap;position:relative';
-  const primary = (text, fn, id) => {
-    const b = el('button', { text, id: id || '' });
-    b.style.cssText = 'background:#1f6feb;color:#fff;border:1px solid #2f7ff5;' +
-      'border-radius:8px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer;min-height:0';
-    b.addEventListener('click', fn);
-    return b;
-  };
-  const secondary = (text, fn) => {
-    const b = el('button', { text });
-    b.style.cssText = 'background:transparent;color:#cfe0f5;border:1px solid rgba(120,165,255,0.4);' +
-      'border-radius:8px;padding:9px 18px;font:inherit;cursor:pointer;min-height:0';
-    b.addEventListener('click', fn);
-    return b;
-  };
-  btnRow.append(
-    primary('Open Replay Folder', openFolder),
-    secondary('Select Replay Files (.vrb / .vri)', () => multiIn.click()));
-  const hint = el('div', { text: '…or drop a .vrb / .vri / .json file, or a whole replay folder, here' });
-  hint.style.cssText = 'opacity:.78;font-size:13px;margin-top:12px;position:relative';
-  dz.append(dzBg, btnRow, hint);
-  dz.addEventListener('dragover', ev => { ev.preventDefault();
-    dz.style.borderColor = '#44aaff'; dz.style.boxShadow = '0 0 24px rgba(68,170,255,0.25)'; });
-  dz.addEventListener('dragleave', () => { dz.style.borderColor = 'rgba(120,165,255,0.35)';
-    dz.style.boxShadow = 'none'; });
-  dz.addEventListener('drop', ev => { ev.preventDefault();
-    dz.style.borderColor = 'rgba(120,165,255,0.35)'; dz.style.boxShadow = 'none';
-    handleDrop(ev.dataTransfer).catch(e => fail(`drop failed: ${e.message}`)); });
-
-  // collapsed single-file / processed-JSON import
-  const det = el('details');
-  det.style.cssText = 'margin-top:14px;opacity:.9';
-  const sum = el('summary', { text: 'Single-file / processed JSON import' });
-  sum.style.cssText = 'cursor:pointer;font-size:13px;opacity:.8';
-  const detRow = el('div');
-  detRow.style.cssText = 'display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap';
-  detRow.append(
-    secondary('Import .vrb (+ .vri)', () => vrbIn.click()),
-    secondary('Import processed .json', () => jsonIn.click()));
-  det.append(sum, detRow);
-
-  // v4 bundle: when the artifact embeds demo replays (vfm-index tag), offer a
-  // one-click entry into the viewer — no upload needed. Dev builds have no tag.
-  const demoWrap = el('div');
-  if (idxTag) {
-    try {
-      const idx = JSON.parse(idxTag.textContent);
-      demoWrap.style.cssText = 'margin-top:14px;position:relative';
-      const demoBtn = primary('▶ Watch bundled demo replays', async () => {
-        screen.style.display = 'none';
-        if (window.APP && window.APP.loadIndex) await window.APP.loadIndex();
-      }, 'vfm-demo-btn');
-      demoBtn.style.background = '#233553';
-      demoBtn.style.borderColor = 'rgba(120,165,255,0.3)';
-      const demoHint = el('div', { text: (idx.replays || []).map(r => r.name).join(' · ') +
-        ' — switch anytime from the replay menu' });
-      demoHint.style.cssText = 'opacity:.6;font-size:12px;margin-top:6px';
-      demoWrap.append(demoBtn, demoHint);
-    } catch (e) { /* malformed index -> no demo section */ }
+async function openFolder() {
+  if (!window.showDirectoryPicker) { document.getElementById('vmbfolder').click(); return; }
+  let dir;
+  try { dir = await window.showDirectoryPicker(); } catch (e) {
+    if (e && e.name === 'AbortError') return;   // a genuine cancel
+    document.getElementById('vmbfolder').click();   // blocked here (some browsers on file://): plain folder input
+    return;
   }
-
-  body.append(title, sub, dz, demoWrap, det, err);
-  card.append(heroWrap, body);
-  screen.append(card, multiIn, vrbIn, vriIn, jsonIn, folderIn);
-
-  multiIn.addEventListener('change', () => {
-    if (!multiIn.files.length) return;
-    const fs = [...multiIn.files];
-    const setFs = fs.filter(f => EXT_VRB.test(f.name) || EXT_VRI.test(f.name));
-    if (setFs.length) { loadSet(setFs); return; }
-    // v16.1 §3.2: the load-menu item advertises .json too — adopt the last json
-    const jsonFs = fs.filter(f => EXT_JSON.test(f.name));
-    if (jsonFs.length) {
-      const f = jsonFs[jsonFs.length - 1];
-      f.text().then(t => adopt(JSON.parse(t))).catch(e => fail(`import failed: ${e.message}`));
+  const files = [];
+  const walk = async (d, path, depth) => {
+    for await (const e of d.values()) {
+      if (e.kind === 'directory') { if (depth < 4) await walk(e, `${path}${e.name}/`, depth + 1); }
+      else if (EXT.test(e.name)) files.push({ name: e.name, path: path + e.name, file: await e.getFile() });
     }
+  };
+  busy('Looking through the folder');
+  try { await walk(dir, dir.name + '/', 0); } catch (e) { fail(`Could not read that folder: ${(e && e.message) || e}`); return; }
+  await addFiles(files);
+}
+
+// Folder drops: walk webkit entries recursively (the only way to read dropped
+// directories); plain files fall back to DataTransfer.files.
+async function filesFromDrop(dt) {
+  const out = [], plain = [...(dt.files || [])].map(f => ({ name: f.name, path: '', file: f }));
+  const entries = [...(dt.items || [])].filter(it => it.kind === 'file' && typeof it.webkitGetAsEntry === 'function').map(it => it.webkitGetAsEntry()).filter(Boolean);
+  const walk = async entry => {
+    if (entry.isFile) { const f = await new Promise((res, rej) => entry.file(res, rej)); out.push({ name: f.name, path: entry.fullPath, file: f }); return; }
+    const reader = entry.createReader();
+    let batch;
+    do {
+      batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+      for (const e of batch) await walk(e);
+    } while (batch.length);
+  };
+  for (const e of entries) await walk(e);
+  return out.length ? out : plain;
+}
+
+// ---- bundled demos -------------------------------------------------------------------
+function demos() {
+  const tag = document.getElementById('vfm-index');
+  try { return tag ? JSON.parse(tag.textContent).replays || [] : []; } catch (e) { return []; }
+}
+// The replay picker: your replays first, then the demos. Escaping is by textContent.
+function fillPicker(entries) {
+  const sel = document.getElementById('replay'), group = (label, rows) => (rows.length ? h('optgroup', { label }, ...rows.map(([value, text]) => h('option', { value, text }))) : null);
+  const mine = entries.map(e => [e.name, entryTitle(e)]), extra = demos().filter(d => !entries.some(e => e.name === d.name));
+  sel.replaceChildren(...[group('Your replays', mine), group('Demos', extra.map(d => [d.name, d.name]))].filter(Boolean));
+  if (state.replayName) sel.value = state.replayName;
+  state.indexEntries = entries.map(e => ({ name: e.name, duration: e.meta && e.meta.duration })).concat(extra.map(d => ({ name: d.name, duration: d.duration })));
+}
+async function openDemo(name) { if (await loadReplay(name)) hideStart(); }
+
+function demoCard(d) { // "01 · T-16 vs T-15 — Basic 2-Circle to Gun Kill (0:44)"
+  const m = /^\d+ \u00b7 (.+?) \u2014 (.+?)(?: \((\d+:\d+)\))?$/.exec(d.name) || [null, '', d.name, ''];
+  return h('button', { type: 'button', class: 'demo', 'data-demo': d.name, onclick: () => openDemo(d.name) },
+    h('span', { class: 'demo-top' }, h('span', { class: 'chip', text: m[1] }), h('span', { class: 'muted', text: m[3] || '' })),
+    h('strong', { text: m[2] }), h('span', { class: 'demo-go' }, icon('play'), 'Watch'));
+}
+
+// ---- start screen --------------------------------------------------------------------
+export function initUpload(startHidden) {
+  // hidden inputs keep their ids (the test harness targets them). No strict accept attributes:
+  // phone pickers grey out unknown extensions, so names are checked here instead.
+  const input = (id, more) => { const i = h('input', Object.assign({ type: 'file', id, hidden: true, 'aria-hidden': 'true', tabindex: '-1' }, more)); return i; };
+  const multiIn = input('vmbfile', { multiple: true }), folderIn = input('vmbfolder', { multiple: true, webkitdirectory: true, directory: true });
+  const vrbIn = input('vrbfile'), vriIn = input('vrifile'), jsonIn = input('jsonfile');
+  const wire = (inp, get) => inp.addEventListener('change', () => { if (inp.files.length) addFiles(get()).catch(e => fail(`Loading failed: ${e.message}`)).then(() => { inp.value = ''; }); });
+  wire(multiIn, () => asList(multiIn)); wire(folderIn, () => asList(folderIn)); wire(jsonIn, () => asList(jsonIn));
+  wire(vrbIn, () => asList(vrbIn).concat(vriIn.files[0] ? [{ name: vrbIn.files[0].name.replace(/\.vrb$/i, '.vri'), path: '', file: vriIn.files[0] }] : []));
+
+  const asset = (window.ASSETS && window.ASSETS.hero) || '/static/assets/hero.jpg', list = demos();
+  const hero = h('img', { class: 'hero', src: asset, alt: '', onerror: () => hero.remove() });
+  const big = (cls, ic, text, fn, id) => h('button', { type: 'button', class: 'btn btn-big ' + cls, id, onclick: fn }, icon(ic), h('span', { text }));
+  const drop = h('section', { id: 'vfm-dropzone' }, h('h2', { text: 'Your replays' }),
+    h('p', { text: 'Load a whole folder to get a searchable library and trends across your fights, or pick single files.' }),
+    h('div', { class: 'load-row' }, big('btn-primary', 'folder', 'Open replay folder', openFolder), big('', 'file', 'Choose files', () => multiIn.click())),
+    h('p', { class: 'drop-hint', text: 'You can also drop files or a folder anywhere on this page.' }),
+    status = h('p', { id: 'vfm-upload-err', role: 'status' }),
+    h('details', { open: window.innerWidth > 960 }, h('summary', { text: 'Which files do I need, and where are they?' }),
+      h('p', { text: 'VFM saves each recorded fight as two files with the same name. The .vrb file holds the flying. The .vri file holds the pilots, jets, score and date.' }),
+      h('p', { text: 'Load both. With only the .vrb you can still watch and get coaching, but jets, results and dates are missing.' }),
+      h('p', { text: 'Not sure where your copy of the game keeps them? Search your PC for files ending in .vrb, then open the folder they are in. The VFM Discord can help if nothing turns up.' })),
+    h('details', null, h('summary', { text: 'Import a processed debrief (.json)' }),
+      h('p', { text: 'Only for files made with this project\u2019s export tool.' }), h('button', { type: 'button', class: 'btn', text: 'Import .json', onclick: () => jsonIn.click() })));
+  screen = h('div', { id: 'vfm-upload' }, h('div', { class: 'start-page' }, hero,
+    h('header', { class: 'start-head' }, h('h1', { text: 'Dave\u2019s VFM Replay Debrief' }),
+      h('p', { text: 'Watch your Virtual Fighter Maneuvers fights again in 3D or from the cockpit, and see what to fix next. Everything runs in this page: your replays are never uploaded.' }),
+      back = h('div', { class: 'load-row' }, h('button', { type: 'button', class: 'btn', text: 'Back to the replay', onclick: hideStart }))),
+    h('div', { class: 'start-cols' + (list.length ? '' : ' one') }, drop,
+      list.length ? h('section', null, h('h2', { text: 'Try a demo' }), h('p', { text: 'Four recorded fights.'.replace('Four', ['', 'One', 'Two', 'Three', 'Four'][list.length] || String(list.length)) }),
+        h('div', { class: 'demos' }, ...list.map(demoCard))) : null)));
+  document.body.append(screen, multiIn, folderIn, vrbIn, vriIn, jsonIn);
+  // drops work everywhere, also while a replay is open
+  let depth = 0;
+  const hot = on => document.body.classList.toggle('dropping', on);
+  window.addEventListener('dragenter', ev => { if ([...((ev.dataTransfer || {}).types || [])].includes('Files')) { depth++; hot(true); } });
+  window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) hot(false); });
+  window.addEventListener('dragover', ev => ev.preventDefault());
+  window.addEventListener('drop', ev => {
+    ev.preventDefault(); depth = 0; hot(false);
+    filesFromDrop(ev.dataTransfer).then(addFiles).catch(e => fail(`Drop failed: ${e.message}`));
   });
-  // v16.1 §3.1: folder-input change — same set semantics as the multi-file input
-  folderIn.addEventListener('change', () => {
-    if (!folderIn.files.length) return;
-    loadSet([...folderIn.files].filter(f => EXT_VRB.test(f.name) || EXT_VRI.test(f.name)));
-  });
-  vrbIn.addEventListener('change', () => {
-    const f = vrbIn.files[0];
-    if (!f) return;
-    if (!EXT_VRB.test(f.name)) { fail('expected a .vrb file'); return; }
-    const v = vriIn.files[0];
-    if (v && !EXT_VRI.test(v.name)) { fail('expected a .vri file'); return; }
-    loadVrb(f, v || null);
-  });
-  jsonIn.addEventListener('change', async () => {
-    const f = jsonIn.files[0];
-    if (!f) return;
-    if (!EXT_JSON.test(f.name)) { fail('expected a .json/.csv/.txt import'); return; }
-    try {
-      const jd = JSON.parse(await f.text());
-      // v16.2 §1: processed-JSON import also registers in the Custom group
-      if (jd && jd.name) {
-        registerReplay({ name: jd.name, data: jd, gated: jd._oneVOne === false,
-                         playerCount: jd._playerCount });
-        populateDropdown();
-        ensureBadgeListener();
-      }
-      adopt(jd);
-    }
-    catch (e2) { fail(`import failed: ${e2.message}`); }
-  });
-  document.body.appendChild(screen);
-  injectLoadControl(multiIn);
+
+  window.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !screen.hidden && state.data) hideStart(); });
+  replayHooks.home = showStart;
+  replayHooks.provide = async name => { const e = findEntry(name); return e ? entryData(e) : null; };
+  onLibraryChange(fillPicker);
+  if (list.length) fillPicker([]);
+  if (startHidden) screen.hidden = true; else showStart();
+
+  // toolbar "Load": the same actions without leaving the replay
+  const menu = h('div', { id: 'vfm-load-menu', class: 'pop', role: 'menu' });
+  let btn = null;
+  const pop = popover(menu, () => btn, 'loadmenu');
+  const item = (ic, text, fn) => h('button', { type: 'button', role: 'menuitem', class: 'btn btn-quiet', onclick: () => { pop.close(); fn(); } }, icon(ic), h('span', { text }));
+  menu.append(item('folder', 'Open replay folder', openFolder), item('file', 'Choose files', () => multiIn.click()), item('play', 'Demos and start screen', showStart));
+  document.body.appendChild(menu);
+  btn = iconBtn('folder', 'load replays', pop.toggle, { text: 'Load', id: 'vfm-loadreplays', title: 'Load replay files or a folder' });
+  document.getElementById('tb-more').appendChild(btn);
 }

@@ -9,11 +9,11 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const STATIC = join(HERE, '..', 'static');
+const STATIC = join(HERE, '..', 'src');
 const dir = mkdtempSync(join(tmpdir(), 'ov-'));
-for (const m of ['render.js', 'cockpit.js', 'settings.js', 'overlays.js', 'energy.js', 'jetmodels.js', 'perspective.js']) {
+for (const m of ['render.js', 'cockpit.js', 'radar.js', 'game-numbers.js', 'settings.js', 'overlays.js', 'energy.js', 'jetmodels.js', 'perspective.js']) {
   const js = readFileSync(join(STATIC, m), 'utf8')
-    .replace(/from '\.\/([\w.]+)\.js'/g, "from './$1.mjs'");
+    .replace(/from '\.\/([\w.-]+)\.js'/g, "from './$1.mjs'");
   writeFileSync(join(dir, m.replace(/\.js$/, '.mjs')), js);
 }
 const { computeAoa, ballisticPos, computeStops, horizonWindow } = await import(join(dir, 'overlays.mjs'));

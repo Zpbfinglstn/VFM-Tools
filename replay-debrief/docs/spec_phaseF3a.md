@@ -83,4 +83,4 @@ phase: F3a
 name: HUD nose-frame anchor (item 5, supersedes E4 screen-lock)
 total_phases: F-pass = F1, F2, F3a, F3b, F3c, F4 (F3 split a/b/c by file-count discipline;
             F1 closed d3b43a6, F2 closed edcd7db + hermes regen re-run)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

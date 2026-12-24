@@ -8,6 +8,8 @@
 // component deltas, which would corrupt cross-byte borrows). Pure module,
 // node-importable; throws Error on bad version / LZ4 failure / truncation.
 
+import { TH } from './game-numbers.js';
+
 // ---- vendored LZ4 block decompressor (format-faithful, ~50 lines) ----
 // Sequence layout: [token][lit-ext?][literals][offset u16le][match-ext?] then the
 // match is copied byte-by-byte from output (overlap allowed, offset >= 1).
@@ -141,6 +143,34 @@ function nearestKfAt(kfs, t) {
   return best;
 }
 
+// Who fired a round. The .vrb does not say, and the jet NEAREST the round is often the
+// target in a close pass, so the muzzle direction decides: a round leaves along its
+// shooter's nose (within 5 deg for 99% of the corpus). Of the jets whose nose fits within
+// TH.SHOOTER_FIT_DEG of the best fit, the nearest one fired. tools/shooter.py is the same
+// rule for the exported cache; keep them identical.
+// round: {pos, vel, t}. jets: tracks with .kfs rows. Returns {jet, off} or null.
+export function shooterOf(round, jets) {
+  let best = Infinity;
+  const c = [];
+  for (const jet of jets) {
+    const k = jet.kfs;
+    if (!k || !k.length) continue;
+    const i = nearestAt(k, round.t), j = Math.min(i + 1, k.length - 1), a = k[i], b = k[j];
+    const f = b[0] > a[0] ? Math.min(1, Math.max(0, (round.t - a[0]) / (b[0] - a[0]))) : 0;
+    const at = n => a[n] + f * (b[n] - a[n]);
+    const m = [round.vel[0] - at(4), round.vel[1] - at(5), round.vel[2] - at(6)];
+    const [x, y, z, w] = (f <= 0.5 ? a : b).slice(7, 11);
+    const nose = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+    const dot = (m[0] * nose[0] + m[1] * nose[1] + m[2] * nose[2]) / (Math.hypot(m[0], m[1], m[2]) || 1);
+    const off = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+    c.push({ jet, off, d: Math.hypot(round.pos[0] - at(1), round.pos[1] - at(2), round.pos[2] - at(3)) });
+    best = Math.min(best, off);
+  }
+  let win = null;
+  for (const o of c) if (o.off <= best + TH.SHOOTER_FIT_DEG && (!win || o.d < win.d)) win = o;
+  return win && { jet: win.jet, off: win.off };
+}
+
 export function inferShooter(missile, aircraftTracks, maxDist) {
   // v16.5 addendum §1: shooter / shooterTeam = nearest AIRCRAFT at launch
   // (kfs[0][0]) within maxDist (default 500 m); null when no aircraft was near.
@@ -253,7 +283,16 @@ export function mergeVri(parsed, vriJson) {
   }));
   const labeled = parsed.tracks.filter(t => t.meta).length;
   const playerCount = Math.max(players.length, labeled);
+  // v17 (review item 1): the game's own verdict travels with the upload — the LAST
+  // 'Match ended:' log line decides ('Alpha'/'Bravo'/'Draw', the same rule as
+  // library.js verdictOf). The old kill-count guess returned a player name, which no
+  // consumer could use and which lost draws.
   let winner = null;
-  if (players.length === 2) winner = players[0].kills >= players[1].kills ? players[0].name : players[1].name;
+  for (const e of (vriJson && vriJson.logEvents) || []) {
+    const m = /^Match ended:\s*(.+?)\s*!?$/i.exec(String((e && e.message) || ''));
+    if (!m) continue;
+    winner = /^alpha wins/i.test(m[1]) ? 'Alpha' : /^bravo wins/i.test(m[1]) ? 'Bravo'
+      : /^draw/i.test(m[1]) ? 'Draw' : null;
+  }
   return { players, playerCount, isOneVOne: playerCount === 2, winner };
 }

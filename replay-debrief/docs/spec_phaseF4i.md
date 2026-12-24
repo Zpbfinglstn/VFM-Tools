@@ -92,4 +92,4 @@ phase: F4-i
 name: Engine classification port (item 8, half 1 of 2)
 total_phases: F-pass = F1, F2, F3a, F3b, F3c, F4-i, F4-ii (F4 splits i/ii by LOC + parity-gate
             discipline; F3c closed 6e7b032, items 1-7 render-half landed)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

@@ -161,4 +161,4 @@ multi-ac-no-throw: replay157 ?t=100&view=cockpit -> page loaded, hook present, n
 phase: A
 name: Cockpit view — first-person training geometry
 total_phases: 4   (improvement pass A-D; original build's 6 phases are closed)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

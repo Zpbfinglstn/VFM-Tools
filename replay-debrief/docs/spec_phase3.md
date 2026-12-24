@@ -100,4 +100,4 @@ function tick(ts)           // dt=(ts-lastTs)/1000 (first frame dt=0);
 phase: 3
 name: Playback — speed control + smooth interpolation
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

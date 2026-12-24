@@ -113,4 +113,4 @@ cam-zoom    : replay194 orbit -> dispatch wheel on scene canvas -> __vfmCam.zoom
 phase: B
 name: Scene legibility — icons, labels, trail fade, engagement camera
 total_phases: 4   (improvement pass A-D; Phase A closed at 49309fa)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

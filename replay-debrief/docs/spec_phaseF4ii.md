@@ -117,4 +117,4 @@ perspective-doctrine-recenter  : switch perspective -> doctrine panel re-centers
 phase: F4-ii
 name: Doctrine generation + upload/per-player wiring (item 8 + item 7 analysis half)
 total_phases: F-pass = F1, F2, F3a, F3b, F3c, F4-i, F4-ii (F4-i closed b71c7f8 + trail 5aa38a1)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

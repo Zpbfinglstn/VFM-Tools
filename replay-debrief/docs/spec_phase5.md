@@ -122,4 +122,4 @@ band-align    : sample getImageData in CANVAS pixels — x = floor(frac * cv.wid
 phase: 5
 name: Doctrine overlay — annotations + posture + cited commentary
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

@@ -4,9 +4,11 @@
 import { drawScene, lerpKf } from './render.js';
 import { drawCockpit, geometry, camBasis } from './cockpit.js';
 import { drawHud, pullCue, N_MAX } from './hud.js';
-import { initControls } from './controls.js';
-import { initDoctrine, updatePanel, drawBands, segIndexAt } from './doctrine.js';
-import { setCurrentData, computeAndAttach } from './doctrine-engine.js';
+import { GUN_LOAD, ROUNDS_PER_EVENT } from './game-numbers.js';
+import { state, replayHooks, endT } from './state.js';
+import { initControls, playback } from './controls.js';
+import { initDoctrine, updatePanel, drawBands, segIndexAt, findingMarks, phaseNameAt } from './doctrine.js';
+import { setCurrentData, computeAndAttach, TIMELINE_SCHEMA } from './doctrine-engine.js';
 import { getPerspective, isMulti, resolveBandit, sideLabels, rawSideLabels, listPlayers, setPerspective } from './perspective.js';
 // v9 §2.3: pullCue corner-speed table key (jetType is a pure leaf import)
 import { jetType } from './jetmodels.js';
@@ -15,30 +17,19 @@ import { initLessons } from './lessons.js';
 import { initUpload } from './upload.js';
 import { drawAll, drawCockpitTracers } from './overlays.js';
 import { drawEnergyGraph } from './energy.js';
-import { initSettings, toggleSetting, SETTINGS } from './settings.js';
+import { toggleSetting, restoreSettings, prefs, SETTINGS } from './settings.js';
+import { initSettings } from './display.js';
+import { initLibrary } from './libview.js';
+import { clock, h, iconBtn, toast, hideToast, typing, layerOpen } from './ui.js';
 
 const $ = id => document.getElementById(id);
 const sceneCv = $('scene'), scrubCv = $('scrub');
 
-export const state = {
-  replayName: null, data: null, t: 0, indexEntries: [],
-  cam: { yaw: -0.6, pitch: 0.5, dist: 2000, target: [0, 0, 0], zoom: 1.0 },
-  viewMode: 'orbit', // 'orbit' | 'cockpit' — Phase A; ?view=cockpit or 'c' key
-  viewOffset: { yaw: 0, pitch: 0 }, // E4 step 3: look-around — scene only, HUD locked
-  cockpitPadlock: false, // v9 §1.3: auto-track the bandit inside neck limits
-  cockpitFov: 50,        // v10 §2.1: cockpit vertical FOV (deg), zoomable 25-75
-};
-// controls.js assigns onReplayLoaded (pause + tween cancel) — ESM-safe holder
-export const replayHooks = { onReplayLoaded: null, onReplayReady: null }; // v8 §1.2: onReplayReady fires at END of loadReplay
-
 let orbit = null, scrubDrag = false;
-
-export function endT() { return state.data.timeline.header.end_t; }
-export function segments() { return state.data.timeline.segments; }
 
 function hudError(msg) {
   $('hud').textContent = msg;
-  $('hud').style.color = '#ff6666';
+  toast(msg, true);
 }
 
 function validRows(kfs) { return (kfs || []).filter(r => Array.isArray(r) && r.length === 11); }
@@ -54,7 +45,7 @@ export function camDefaults() {
     for (const r of validRows(side))
       ext = Math.max(ext, Math.hypot(r[1] - cam.target[0], r[2] - cam.target[1],
                                      r[3] - cam.target[2]));
-  cam.yaw = -0.6; cam.pitch = 0.5; cam.zoom = 1.0; // dblclick/load reset (phase B)
+  cam.yaw = -0.6; cam.pitch = 0.36; cam.zoom = 1.0; // dblclick/load reset; low enough to keep the horizon in view
   cam.dist = Math.min(20000, Math.max(200, ext * 2.5));
 }
 
@@ -115,64 +106,67 @@ function embeddedReplay(name) {
   return t ? JSON.parse(t.textContent) : null;
 }
 
-export async function loadReplay(name) {
+let loadSeq = 0;
+// opts: { t: start time, pilot: callsign whose seat to take }
+export async function loadReplay(name, opts = {}) {
+  const seq = ++loadSeq;
   if (replayHooks.onReplayLoaded) replayHooks.onReplayLoaded();
-  state.viewOffset.yaw = 0; state.viewOffset.pitch = 0; // E4: reset on replay switch
-  state.replayName = name;
-  $('hud').textContent = `loading ${name}…`; // cleared by render() -> updateHud
+  $('hud').textContent = `Loading ${name}`; // replaced by render() -> updateHud
+  let data = null;
   try {
-    const emb = embeddedReplay(name);
-    if (emb) state.data = emb;
-    else {
-      const res = await fetch(`/cache/replays/${name}.json`);
+    data = (replayHooks.provide && await replayHooks.provide(name)) || embeddedReplay(name);
+    if (!data) {
+      const res = await fetch(`/cache/replays/${encodeURIComponent(name)}.json`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      state.data = await res.json();
+      data = await res.json();
     }
   } catch (err) {
-    state.data = null;
-    hudError(`load failed for ${name}: ${err}`);
-    return;
+    if (seq === loadSeq) hudError(`Could not open ${name}: ${(err && err.message) || err}`);
+    return false;
   }
-  // v16.5.1: reset perspective BEFORE computeAndAttach/render if the new replay lacks
-  // the previous replay's track key (e.g., switching from multi 'p0' -> 1v1 'dave'/'opponent')
-  // — a stale key threw TypeError on keyframes['p0'] (undefined) and froze the viewer.
-  const validPlayers = listPlayers(state.data).map(p => p.id);
-  if (validPlayers.length && !validPlayers.includes(getPerspective().self)) {
-    setPerspective(validPlayers[0], validPlayers);
-  }
-  if (isMulti(state.data)) SETTINGS.cameraFocus = 'self';
-  if (typeof syncCamFocusBtn === 'function') syncCamFocusBtn();
-  setCurrentData(state.data);   // v7 §2.6: View-as recompute works on bundled demos too
-  // v8 §1.2: switching replays WHILE viewing as Pilot 2 must recompute the timeline for
-  // the Pilot-2 pair (the cached timeline is built for the default dave/opponent pair).
-  // v16.4.4: schema-10 bump — cached schema-9-and-older timelines recompute (gun-card
-  // ownership gate + strict eid damage; ownership windows from v16.4.3)
-  // rules on EVERY load (was: only on a Pilot-2 flip, so bundled demos kept stale
-  // doctrine); a perspective flip still recomputes for the chosen pair.
-  // v16.5.1: multi-aircraft lobbies carry no 1v1 doctrine — skip the pair build.
-  if (state.data._oneVOne !== false && ((state.data.timeline && (state.data.timeline.schema || 1) < 10) || getPerspective().self !== 'dave')) computeAndAttach(state.data);
-  const e = endT();
-  const qs = new URLSearchParams(location.search);
-  const want = parseFloat(qs.get('t'));
+  hideToast();   // an older error no longer applies
+  if (seq !== loadSeq) return false;   // another replay was chosen while this one was loading
+  state.data = data; state.replayName = name;
+  state.viewOffset.yaw = 0; state.viewOffset.pitch = 0; // E4: reset on replay switch
+  // v16.5.1: settle the seat BEFORE computeAndAttach/render — a stale key from the previous
+  // replay (multi 'p0' -> 1v1) has no keyframes here and froze the viewer.
+  const players = listPlayers(data), ids = players.map(p => p.id), raw = String(opts.pilot || '').trim().toLowerCase();
+  const wanted = raw && ids.find(id => rawLabel(data, id) === raw), cur = getPerspective().self;
+  setCurrentData(null);   // the perspective change below must not recompute the previous replay
+  if (ids.length && (wanted ? wanted !== cur : !ids.includes(cur))) setPerspective(wanted || ids[0], ids);
+  else if (ids.length) setPerspective(cur, ids);   // refreshes who the bandit is for this kind of replay
+  SETTINGS.cameraFocus = isMulti(data) ? 'self' : prefs.get('settings', {}).cameraFocus === 'midpoint' ? 'midpoint' : 'self';
+  if (window.syncCamFocusBtn) window.syncCamFocusBtn();
+  setCurrentData(data);   // v7 §2.6: View-as recompute works on bundled demos too
+  // Recompute the coaching when it is missing, from an older engine, or for the other seat.
+  // Multi-aircraft lobbies carry no 1v1 doctrine.
+  const tl = data.timeline;
+  if (data._oneVOne !== false && tl && ((tl.schema || 1) < TIMELINE_SCHEMA || !(tl.segments || []).length || (tl.seat || 'dave') !== getPerspective().self)) computeAndAttach(data);
+  const e = endT(), qs = new URLSearchParams(location.search);
+  const want = opts.t != null ? opts.t : parseFloat(qs.get('t'));
   state.t = Number.isFinite(want) ? Math.min(e, Math.max(0, want)) : 0;
   if (qs.get('view') === 'cockpit') state.viewMode = 'cockpit'; // file://-safe param
+  const sel = $('replay');
+  if ([...sel.options].some(o => o.value === name)) sel.value = name;
+  $('vfm-notice').hidden = !isMulti(data) && data._oneVOne !== false;
   camDefaults();
   render();
   if (replayHooks.onReplayReady) replayHooks.onReplayReady(); // v8 §1.2: data has landed
+  window.dispatchEvent(new CustomEvent('vfm-replay', { detail: name }));
+  return true;
+}
+function rawLabel(data, id) {
+  const hl = data.timeline.header, tr = (data.allTracks || []).find(t => t.key === id);
+  return String((isMulti(data) && tr ? tr.label : id === 'dave' ? hl.dave_label : hl.opp_label) || '').trim().toLowerCase();
 }
 
-async function loadIndex() {
+async function loadIndex() { // dev server only: the exported cache
   try {
-    const idx = embeddedIndex() || await (await fetch('/cache/index.json')).json();
+    const idx = await (await fetch('/cache/index.json')).json();
     state.indexEntries = idx.replays || [];
     const sel = $('replay');
-    sel.innerHTML = '';
-    for (const ent of state.indexEntries) {
-      const o = document.createElement('option');
-      o.value = ent.name;
-      o.textContent = `${ent.name} (${ent.duration != null ? fmtDur(ent.duration) : '?'}s)`;
-      sel.appendChild(o);
-    }
+    sel.replaceChildren(...state.indexEntries.map(ent => h('option', { value: ent.name,
+      text: `${ent.name} (${ent.duration != null ? fmtDur(ent.duration) : '?'}s)` })));
     const def = state.indexEntries.find(x => x.name === 'replay194') || state.indexEntries[0];
     if (!def) { hudError('index is empty'); return; }
     sel.value = def.name;
@@ -213,19 +207,16 @@ function updateHud() {
   const banditLbl = multi ? sl.banditLabel : lblFor(per.bandit);
   // v16.5.1: multi lobby readout — SELF K/D + winner (the bandit slot churns as the
   // nearest-hostile ladder re-resolves; per-pilot K/D lives in the scoreboard).
-  let txt = multi
-    ? `t=${state.t.toFixed(1)}/${fmtDur(hdr.end_t)}s | MULTI (${(d.allTracks || []).length}p) | ` +
-      `${selfLbl} ${killsFor(per.self, raw ? raw.selfLabel : sl.selfLabel)} | winner ${d.ledger.winner ?? e.winner ?? '?'}`
-    : `t=${state.t.toFixed(1)}/${fmtDur(hdr.end_t)}s | ${seg ? seg.regime : '—'} | ` +
-      `${selfLbl} ${killsFor(per.self, realLbl(per.self))} vs ` +
-      `${banditLbl} ${killsFor(per.bandit, realLbl(per.bandit))} | winner ${e.winner ?? '?'}`;
-  // Phase 6: "@{speed}x" while playing — read the active preset + play/pause label
-  // from the DOM (controls.js is untouched; its `play` object is module-private)
-  const pb = document.querySelector('#transport [aria-label="play/pause"]');
-  const sb = document.getElementById('vfm-speed'); // v4: speed presets -> stepper label
-  if (pb && sb && pb.textContent === '❚❚') txt += `@${sb.textContent}`;
-  $('hud').textContent = txt;
-  $('hud').style.color = '';
+  const end = endT(), now = clock(state.t, true), dot = now.indexOf('.');
+  $('vfm-now').textContent = now.slice(0, dot); $('vfm-frac').textContent = now.slice(dot);
+  $('vfm-end').textContent = ' / ' + clock(end);
+  const score = s => String(s).replace(/K\/(\d+)D/, ' kills, $1 deaths').replace(/K$/, ' kills').replace(/\b1 kills/, '1 kill').replace(/\b1 deaths/, '1 death');
+  const foeScore = multi ? '' : killsFor(per.bandit, realLbl(per.bandit)), selfScore = killsFor(per.self, multi ? (raw ? raw.selfLabel : sl.selfLabel) : realLbl(per.self));
+  const txt = multi ? `Multi-aircraft, ${(d.allTracks || []).length} pilots. ${selfLbl}: ${score(selfScore)}`
+    : `${seg ? phaseNameAt(d, state.t) : 'No phases'}. ${selfScore === '?' && foeScore === '?' ? 'Score not recorded' : `Final score: ${selfLbl} ${score(selfScore)}, ${banditLbl} ${score(foeScore)}`}`;
+  if ($('hud').textContent !== txt) $('hud').textContent = txt;
+  const pb = playback();
+  window.__vfmHud = { t: state.t, end, regime: seg ? seg.regime : null, playing: pb.playing, speed: pb.speed, text: txt }; // harness hook
 }
 
 // v5 perf: the static strip (bg + regime bands + transition ticks) only changes on
@@ -234,53 +225,47 @@ let scrubStrip = null, scrubStripKey = '';
 function drawScrub() {
   const cv = scrubCv, ctx = cv.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth, h = cv.clientHeight;
-  const key = `${state.replayName}|${getPerspective().self}|${w}x${h}|${dpr}`;   // v7 §2.6: bands+ticks redraw on View-as flip
+  const w = cv.clientWidth, hh = cv.clientHeight;
+  const key = `${state.replayName}|${getPerspective().self}|${w}x${hh}|${dpr}`;   // v7 §2.6: bands+ticks redraw on View-as flip
   if (!scrubStrip || scrubStripKey !== key) {
     scrubStrip = document.createElement('canvas');
     scrubStrip.width = Math.max(1, Math.round(w * dpr));
-    scrubStrip.height = Math.max(1, Math.round(h * dpr));
+    scrubStrip.height = Math.max(1, Math.round(hh * dpr));
     const c2 = scrubStrip.getContext('2d');
     c2.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c2.fillStyle = '#101828';
-    c2.fillRect(0, 0, w, h);
-    drawBands(c2, w, h, state.data); // regime bands + annotation ticks, under ticks/cursor
-    const e0 = endT();
-    c2.strokeStyle = 'rgba(255,204,102,0.6)'; // E5: transition ticks softened
-    c2.lineWidth = 1;
-    for (const tr of state.data.timeline.transitions) {
-      const x0 = (tr.t / e0) * w;
-      c2.beginPath(); c2.moveTo(x0, 0); c2.lineTo(x0, h * 0.4); c2.stroke();
-    }
+    drawBands(c2, w, hh, state.data); // phases, finding marks, gunfire
     scrubStripKey = key;
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(scrubStrip, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const e = endT();
-  const x = (state.t / e) * w;
-  ctx.save(); // E5: playhead — 3px bright line + glow (pixel-assertable "more visible")
-  ctx.strokeStyle = '#58a6ff';
-  ctx.lineWidth = 3;
-  ctx.shadowColor = '#58a6ff';
-  ctx.shadowBlur = 6;
-  ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-  ctx.restore();
-  ctx.fillStyle = '#58a6ff'; // top knob (half-disc at the edge)
-  ctx.beginPath(); ctx.arc(x, 0, 4, 0, Math.PI * 2); ctx.fill();
-  const label = `${state.t.toFixed(1)}s / ${e.toFixed(1)}s`; // time chip, clamped on-canvas
-  ctx.font = '10px system-ui, sans-serif';
-  const cw = ctx.measureText(label).width + 10, chh = 14;
-  const cx = Math.min(Math.max(x - cw / 2, 2), Math.max(2, w - cw - 2));
-  ctx.fillStyle = 'rgba(11,16,32,0.9)';
-  ctx.strokeStyle = '#22334f';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(cx, 6, cw, chh, 4); else ctx.rect(cx, 6, cw, chh);
-  ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#cfe0f5';
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, cx + 5, 6 + chh / 2);
+  const x = Math.min(w - 1, Math.max(1, state.t / endT() * w));
+  ctx.fillStyle = 'rgba(11,15,23,0.55)'; ctx.fillRect(x - 2.5, 0, 5, hh);   // playhead: white line, dark edge, blue grip
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(x - 1, 0, 2, hh);
+  ctx.fillStyle = '#58a6ff';
+  ctx.beginPath(); ctx.moveTo(x - 6, 0); ctx.lineTo(x + 6, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
+}
+
+// Time, phase and nearby finding under the pointer; sits above the strip, never on the labels.
+function scrubTip(ev) {
+  const tip = $('scrubtip');
+  if (!state.data || !ev) { tip.hidden = true; return; }
+  const r = scrubCv.getBoundingClientRect(), x = Math.min(r.width, Math.max(0, ev.clientX - r.left)), t = x / r.width * endT();
+  const near = findingMarks(state.data).filter(m => Math.abs(m.t - t) / endT() * r.width < 8).sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
+  tip.replaceChildren(h('b', { text: clock(t, true) }), h('span', { text: near ? near.head : phaseNameAt(state.data, t) }));
+  tip.hidden = false;
+  tip.style.left = Math.min(r.width - tip.offsetWidth - 4, Math.max(4, x - tip.offsetWidth / 2)) + 'px';
+}
+
+// Gun counter: each recorded bullet event is TWO rounds (ROUNDS_PER_EVENT, game-numbers.js);
+// a respawn (jump in the track) reloads the gun.
+function roundsLeft(data, t) {
+  const me = rawSideLabels(data, t).selfLabel, rows = (data.keyframes || {})[getPerspective().self] || [];
+  let life = -Infinity;
+  for (let i = 1; i < rows.length && rows[i][0] <= t; i++) if (rows[i][0] - rows[i - 1][0] > 3) life = rows[i][0];
+  let n = 0;
+  for (const b of data.bullets || []) if (b.shooter === me && b.t <= t && b.t >= life) n++;
+  return Math.max(0, GUN_LOAD - n * ROUNDS_PER_EVENT);
 }
 
 export function render() {
@@ -328,16 +313,16 @@ export function render() {
         state.viewOffset.pitch = Math.min(85*Math.PI/180, Math.max(-25*Math.PI/180, pitT));
       }
     }
-    drawCockpit(ctx, state.data, state.t, view, state.viewOffset);
-    // E4: F-16 HUD chrome (locked screen coords) + pull cue appended to the
-    // cockpit hook here — hud owns the formula; cockpit never imports hud
     const hg = geometry(state.data, state.t);
     const jetSelf = jetType(state.data)[getPerspective().self]; // v9 §2.3
+    const cue = pullCue(hg, { jet: jetSelf, nMax: N_MAX });
+    drawCockpit(ctx, state.data, state.t, view, state.viewOffset, null, cue);
+    // E4: F-16 HUD chrome (locked screen coords) + pull cue appended to the
+    // cockpit hook here — hud owns the formula; cockpit never imports hud
     if (typeof window !== 'undefined' && window.__vfmCockpit)
-      window.__vfmCockpit.pullCue = pullCue(hg, { jet: jetSelf, nMax: N_MAX });
+      window.__vfmCockpit.pullCue = cue;
     drawCockpitTracers(ctx, state.data, state.t, hg, view, state.viewOffset); // v8 §2: ballistic tracers + hit FX
-    drawHud(ctx, { g: hg, view, vo: state.viewOffset,
-                   cueOpts: { jet: jetSelf, nMax: N_MAX } }); // v9 §2.3
+    drawHud(ctx, { g: hg, view, vo: state.viewOffset, rounds: roundsLeft(state.data, state.t) });
     updateCockpitPills(); // v9 §1.3: Padlock / Center visibility + placement
   } else {
     updateCockpitPills(); // v10 §1: hide the cockpit toolbar on switching to orbit
@@ -345,8 +330,8 @@ export function render() {
     if (typeof window !== 'undefined')
       window.__vfmCam = { target: state.cam.target, dist: state.cam.dist,
                           zoom: state.cam.zoom, yaw: state.cam.yaw, pitch: state.cam.pitch };
-    drawScene(ctx, state.data, state.t, state.cam, view);
-    drawAll(ctx, state.data, state.t, state.cam, view); // E2: orbit-only overlays
+    const scene = drawScene(ctx, state.data, state.t, state.cam, view);
+    drawAll(ctx, state.data, state.t, state.cam, view, scene); // E2: orbit-only overlays
   }
   drawEnergyGraph(ctx, state.data, state.t, view); // Dave: Es graph bottom-right (SETTINGS.energyGraph)
   drawScrub();
@@ -374,14 +359,17 @@ const twoDist = () => {
 scrubCv.addEventListener('pointerdown', ev => {
   if (!state.data) return;
   try { scrubCv.setPointerCapture(ev.pointerId); } catch (e) {}
-  scrubDrag = true; scrubSet(ev);
+  scrubDrag = true; scrubSet(ev); scrubTip(ev);
 });
 // window-level (not canvas): drag continues outside the element even when
 // setPointerCapture is unavailable (synthetic pointers, edge cases)
-window.addEventListener('pointermove', ev => { if (scrubDrag && state.data) scrubSet(ev); });
+window.addEventListener('pointermove', ev => { if (scrubDrag && state.data) { scrubSet(ev); scrubTip(ev); } });
+scrubCv.addEventListener('pointermove', ev => { if (!scrubDrag && ev.pointerType === 'mouse') scrubTip(ev); });
+scrubCv.addEventListener('pointerleave', () => { if (!scrubDrag) scrubTip(null); });
 for (const t of ['pointerup', 'pointercancel']) {
   scrubCv.addEventListener(t, ev => {
     scrubDrag = false;
+    if (ev.pointerType !== 'mouse') scrubTip(null);
     try { scrubCv.releasePointerCapture(ev.pointerId); } catch (e) {}
   });
 }
@@ -460,17 +448,16 @@ sceneCv.addEventListener('dblclick', () => { // v9 §1.3: cockpit dblclick reset
     if (state.viewMode === 'cockpit') {
       state.viewOffset.yaw = 0; state.viewOffset.pitch = 0;
       state.cockpitPadlock = false;
-      padlockBtn.style.background = '#161b22'; padlockBtn.style.color = '#cfe0f5';
     } else camDefaults();
     render();
   }
 });
-$('replay').addEventListener('change', ev => loadReplay(ev.target.value));
+$('replay').addEventListener('change', ev => { ev.target.blur(); loadReplay(ev.target.value); });
 window.addEventListener('resize', render);
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => render()).observe(sceneCv); // panel opened, closed or dragged
 window.addEventListener('vfm-settings-trail', render); // v16.3 §5: trail slider live update
 window.addEventListener('keydown', ev => { // Phase A 'c' cockpit; E/G energy toggles (Dave)
-  const tag = ((ev.target && ev.target.tagName) || '').toUpperCase();
-  if (tag === 'SELECT' || tag === 'INPUT') return;
+  if (typing(ev) || layerOpen()) return;
   const k = ev.key.toLowerCase();
   if (k === 'c') {
     ev.preventDefault();
@@ -489,67 +476,31 @@ window.addEventListener('keydown', ev => { // Phase A 'c' cockpit; E/G energy to
 // by the inline BOOTSTRAP). v9 shipped the pills below the marker -> the standalone
 // artifact lost updateCockpitPills/padlockBtn -> ReferenceError killed cockpit
 // render frame 1 (Gemini's crash report). Above the marker = survives the strip.
-const cpills = document.createElement('div');
-cpills.id = 'vfm-cockpit-pills';
-cpills.style.cssText = 'position:fixed;top:calc(var(--topbar-h, 48px) + 8px);right:10px;' +
-  'z-index:25;display:none;gap:6px;align-items:center;';
-const pillCss = 'font:12px system-ui,sans-serif;padding:5px 10px;border-radius:14px;' +
-  'border:1px solid #30363d;background:#161b22;color:#cfe0f5;cursor:pointer;';
-const padlockBtn = document.createElement('button');
-padlockBtn.textContent = 'Padlock';
-const centerBtn = document.createElement('button');
-centerBtn.textContent = '\u2316 Center';
-const fovMinus = document.createElement('button');
-fovMinus.textContent = '\u2212';
-const fovLabel = document.createElement('span');
-fovLabel.style.cssText = 'font:11px system-ui,sans-serif;color:#8fa3bf;min-width:30px;text-align:center;';
-const fovPlus = document.createElement('button');
-fovPlus.textContent = '+';
-for (const btn of [padlockBtn, centerBtn, fovMinus, fovPlus]) btn.style.cssText = pillCss;
-cpills.append(padlockBtn, centerBtn, fovMinus, fovLabel, fovPlus);
-document.body.appendChild(cpills);
-function setCockpitFov(v) {
-  state.cockpitFov = Math.min(75, Math.max(25, Math.round(v)));
-  fovLabel.textContent = state.cockpitFov + '\u00b0';
-  render();
-}
-padlockBtn.addEventListener('click', () => {
+const cpills = h('div', { id: 'vfm-cockpit-pills' });
+const padlockBtn = h('button', { type: 'button', class: 'btn', text: 'Padlock', title: 'Keep looking at the bandit', onclick: () => {
   state.cockpitPadlock = !state.cockpitPadlock;
-  padlockBtn.style.background = state.cockpitPadlock ? '#1f6feb' : '#161b22';
-  padlockBtn.style.color = state.cockpitPadlock ? '#fff' : '#cfe0f5';
   render(); // v16.1 §1: toggle reflects immediately even while playback is paused
-});
-centerBtn.addEventListener('click', () => {
+} });
+const centerBtn = h('button', { type: 'button', class: 'btn', text: 'Center', title: 'Look straight ahead again', onclick: () => {
   state.viewOffset.yaw = 0; state.viewOffset.pitch = 0;
   state.cockpitPadlock = false;
-  padlockBtn.style.background = '#161b22'; padlockBtn.style.color = '#cfe0f5';
-  render(); // v16.1 §1: same — Center resets the look basis on screen at once
-});
-fovMinus.addEventListener('click', () => setCockpitFov((state.cockpitFov || 50) - 5));
-fovPlus.addEventListener('click', () => setCockpitFov((state.cockpitFov || 50) + 5));
+  render();
+} });
+const fovLabel = h('span', { title: 'Field of view' });
+cpills.append(centerBtn, padlockBtn, h('span', { class: 'group' },
+  iconBtn('minus', 'narrower view (zoom in)', () => setCockpitFov((state.cockpitFov || 50) - 5)), fovLabel,
+  iconBtn('plus', 'wider view (zoom out)', () => setCockpitFov((state.cockpitFov || 50) + 5))));
+$('viewbar').appendChild(cpills);
+function setCockpitFov(v) {
+  state.cockpitFov = Math.min(75, Math.max(25, Math.round(v)));
+  render();
+}
 function updateCockpitPills() {
-  const show = state.viewMode === 'cockpit' && !!state.data; // v10: also called in
-  if (window.innerWidth <= 800) { // v12 §2.2: anchor above the LIVE #scene bottom
-    const sb = sceneCv.getBoundingClientRect(); // so Cockpit pills clear Coach
-    cpills.style.top = (sb.bottom - 42) + 'px'; // whenever Coach is open
-    cpills.style.bottom = 'auto';
-    cpills.style.right = '8px';
-  } else {
-    cpills.style.bottom = 'auto';
-    // v16.1 §1: never clear top — wiping the inline top drops the fixed bar into
-    // static flow below the 100vh #app where body{overflow:hidden} clips it (the
-    // desktop-padlock-invisible bug). Anchor under the live topbar instead.
-    const tb = document.getElementById('topbar');
-    cpills.style.top = ((tb ? tb.getBoundingClientRect().bottom : 48) + 8) + 'px';
-    const dp = document.getElementById('docpanel');
-    const shift = dp && getComputedStyle(dp).display !== 'none' ? dp.offsetWidth + 14 : 0;
-    cpills.style.right = (10 + shift) + 'px';
-  }
-  cpills.style.display = show ? 'flex' : 'none';
+  const show = state.viewMode === 'cockpit' && !!state.data, vo = state.viewOffset;
+  cpills.style.display = show ? '' : 'none';
   if (!show) return;
-  const vo = state.viewOffset;
-  centerBtn.style.display = (Math.abs(vo.yaw) > 0.03 || Math.abs(vo.pitch) > 0.03
-    || state.cockpitPadlock) ? '' : 'none';
+  centerBtn.hidden = !(Math.abs(vo.yaw) > 0.03 || Math.abs(vo.pitch) > 0.03 || state.cockpitPadlock);
+  padlockBtn.classList.toggle('active', state.cockpitPadlock); padlockBtn.setAttribute('aria-pressed', String(!!state.cockpitPadlock));
   fovLabel.textContent = (state.cockpitFov || 50) + '\u00b0';
 }
 // v10 §1: clean double-tap — cockpit resets look + padlock; orbit camDefaults()
@@ -563,21 +514,23 @@ sceneCv.addEventListener('pointerdown', ev => {
     if (state.viewMode === 'cockpit') {
       state.viewOffset.yaw = 0; state.viewOffset.pitch = 0;
       state.cockpitPadlock = false;
-      padlockBtn.style.background = '#161b22'; padlockBtn.style.color = '#cfe0f5';
-    } else if (typeof camDefaults === 'function') camDefaults();
+    } else if (state.data) camDefaults();
+    if (state.data) render();
     return;
   }
   lastTap = { t: now, x: ev.clientX, y: ev.clientY };
 });
 
 // E1 boot (amended v4): dev (http://) auto-loads the cache; standalone (file://) or
-// ?upload=1 shows the upload screen. Privacy: only the 3 approved BUNDLED_REPLAYS are
+// ?upload=1 shows the start screen. Privacy: only the approved BUNDLED_REPLAYS are
 // embedded (vfm-index/vfm-data tags); user replays are never preloaded.
+restoreSettings();
 const _qs = new URLSearchParams(location.search);
-if (location.protocol === 'file:' || _qs.get('upload')) initUpload();
-else loadIndex();
 initControls();
 initDoctrine();
-initHelp();
 initLessons();
+initLibrary();
+initHelp();
+initUpload(!(location.protocol === 'file:' || _qs.get('upload')));
+if (location.protocol !== 'file:' && !_qs.get('upload')) loadIndex();
 initSettings();

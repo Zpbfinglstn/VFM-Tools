@@ -12,7 +12,7 @@ import { dirname } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'energy-'));
 for (const m of ['energy.js', 'render.js', 'jetmodels.js', 'settings.js', 'perspective.js'])
-  copyFileSync(join(HERE, '..', 'static', m), join(dir, m));
+  copyFileSync(join(HERE, '..', 'src', m), join(dir, m));
 const E = await import(join(dir, 'energy.js'));
 const { setPerspective } = await import(join(dir, 'perspective.js'));
 const { SETTINGS } = await import(join(dir, 'settings.js'));

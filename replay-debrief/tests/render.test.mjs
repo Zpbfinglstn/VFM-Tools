@@ -1,4 +1,4 @@
-// node --test suite for ui/static/render.js pure functions (Phase 3, judge
+// node --test suite for src/render.js pure functions (Phase 3, judge
 // Issue 1). render.js is an ES module with no package.json type field, so it
 // is copied to a temp .mjs for node to resolve as ESM before import.
 import { test } from 'node:test';
@@ -7,16 +7,17 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { corpusTest, loadCache } from './paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'render-'));
 const mod = join(dir, 'render.mjs');
-copyFileSync(join(HERE, '..', 'static', 'render.js'), mod);
+copyFileSync(join(HERE, '..', 'src', 'render.js'), mod);
 // E3: render.js imports jetmodels.js + settings.js — copy them beside it (the
 // './x.js' specifiers resolve as-is; node auto-detects ESM, no rewrite needed)
-copyFileSync(join(HERE, '..', 'static', 'jetmodels.js'), join(dir, 'jetmodels.js'));
-copyFileSync(join(HERE, '..', 'static', 'settings.js'), join(dir, 'settings.js'));
-copyFileSync(join(HERE, '..', 'static', 'perspective.js'), join(dir, 'perspective.js')); // F3c dep
+copyFileSync(join(HERE, '..', 'src', 'jetmodels.js'), join(dir, 'jetmodels.js'));
+copyFileSync(join(HERE, '..', 'src', 'settings.js'), join(dir, 'settings.js'));
+copyFileSync(join(HERE, '..', 'src', 'perspective.js'), join(dir, 'perspective.js')); // F3c dep
 const R = await import(mod);
 
 const kf = (t, x, q = [0, 0, 0, 1]) => [t, x, 0, 0, 0, 0, 0, ...q];
@@ -90,9 +91,8 @@ test('validRows: skips malformed rows (len != 11), judge Issue 2', () => {
   assert.deepEqual(out[2], kf(4, 9, [0, 1, 0, 0]));
 });
 
-test('lerpKf: replay194 t=45.00 vs 45.10 moves strictly between bracketing kfs', () => {
-  const data = JSON.parse(readFileSync(
-    join(HERE, '..', 'cache', 'replays', 'replay194.json'), 'utf8'));
+corpusTest('lerpKf: replay194 t=45.00 vs 45.10 moves strictly between bracketing kfs', () => {
+  const data = loadCache('replay194');
   const rows = data.keyframes.dave;
   const between = t => {
     const i = R.nearestKf(rows, t);
@@ -128,12 +128,14 @@ test('trailAlpha: quadratic head-weight, not linear (phase B)', () => {
 // silently. help.js (leaf) + cockpit.js are node-importable via temp .mjs copies
 // (cockpit.js's './render.js' import rewritten to the already-copied render.mjs).
 function copyRewrite(name, from, to) {
-  const src = readFileSync(join(HERE, '..', 'static', name), 'utf8')
+  const src = readFileSync(join(HERE, '..', 'src', name), 'utf8')
     .split(`'./${from}'`).join(`'./${to}'`);
   const out = join(dir, name.replace(/\.js$/, '.mjs'));
   writeFileSync(out, src);
   return out;
 }
+for (const m of ['render.js', 'radar.js', 'game-numbers.js', 'ui.js'])   // cockpit.js and help.js deps
+  copyFileSync(join(HERE, '..', 'src', m), join(dir, m));
 const C = await import(copyRewrite('cockpit.js', 'render.js', 'render.mjs'));
 const H = await import(copyRewrite('help.js'));
 
@@ -147,4 +149,32 @@ test('glossary-gun-constants: envelope drift in cockpit.js fails the suite', () 
   assert.ok(rangeOk, 'range drift');
   assert.ok(H.GLOSSARY.GUN.includes(String(C.GUN.ASPECT_LIMIT_DEG)), 'aspect drift');
   assert.ok(H.GLOSSARY.GUN.includes(String(C.GUN.LEAD_MAX_DEG)), 'lead drift');
+});
+
+test('layoutLabels: blocks avoid each other, the jets and the legend, and stay on a phone screen', () => {
+  const view = { w: 412, h: 600 }, taken = [{ x: 7, y: 4, w: 180, h: 44 }];
+  const cross = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  for (const [dx, dy] of [[0, 0], [10, 6], [40, -20], [-30, 30], [90, 0]]) {
+    const items = [{ key: 'a', x: 200, y: 300, size: 34, w: 130, h: 58 }, { key: 'b', x: 200 + dx, y: 300 + dy, size: 34, w: 130, h: 58 }];
+    const [A, B] = R.layoutLabels(items, view, taken);
+    assert.ok(!cross(A, B), `labels collide at ${dx},${dy}`);
+    for (const b of [A, B]) { assert.ok(!cross(b, taken[0])); assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= 412 && b.y + b.h <= 600); }
+  }
+});
+
+test('camSpace agrees with project() and is not clamped behind the camera', () => {
+  const cam = { yaw: 0.7, pitch: 0.4, dist: 900, target: [50, 2000, -30] }, p = [400, 2100, 200];
+  const c = R.camSpace(cam)(p), q = R.project(p, cam, 800, 600);
+  assert.ok(Math.abs(400 + 600 * c[0] / c[2] - q.x) < 1e-6 && Math.abs(300 - 600 * c[1] / c[2] - q.y) < 1e-6);
+  assert.ok(R.camSpace(cam)([50 - Math.sin(0.7) * 5000, 2000, -30 - Math.cos(0.7) * 5000])[2] < 0);
+});
+
+test('trailPoints: starts at the jet, ends exactly at the length limit, stops at a respawn jump', () => {
+  const rows = [0, 1, 2, 3].map(t => [t, t * 200, 0, 0, 200, 0, 0, 0, 0, 0, 1]);
+  const pts = R.trailPoints(rows, 2.5, 350);
+  assert.deepEqual(pts[0].p, [500, 0, 0]);
+  assert.ok(Math.abs(pts[pts.length - 1].d - 350) < 1e-9 && Math.abs(pts[pts.length - 1].p[0] - 150) < 1e-9);
+  assert.deepEqual(R.trailPoints(rows, 2.5, 0), []);
+  rows[0][1] = -9000;
+  assert.equal(R.trailPoints(rows, 2.5, 99999).length, 3);
 });

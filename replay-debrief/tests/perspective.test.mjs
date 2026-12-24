@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { getPerspective, setPerspective, listPlayers, sideLabels, onPerspectiveChange, rawSideLabels }
-  from '../static/perspective.js';
+  from '../src/perspective.js';
 
 test('v8 §1.1: MULTIPLE listeners all fire, in registration order (no overwrite)', () => {
   // regression: single-callback slot let LESSONS overwrite DOCTRINE_ENGINE's rebuild
@@ -15,11 +15,11 @@ test('v8 §1.1: MULTIPLE listeners all fire, in registration order (no overwrite
   assert.deepEqual(order, ['first', 'second', 'first', 'second']);
 });
 test('v8 §1.2: rawSideLabels returns REAL labels (anonymize-proof shooter matching)', () => {
-  const data = { tracks: { dave: { label: 'CDRM13-DFC' }, opponent: { label: 'Enemy' } },
+  const data = { tracks: { dave: { label: 'Bandit-A' }, opponent: { label: 'Enemy' } },
                  timeline: { header: {} } };
   setPerspective('dave');
   let r = rawSideLabels(data);
-  assert.equal(r.selfLabel, 'CDRM13-DFC');
+  assert.equal(r.selfLabel, 'Bandit-A');
   assert.equal(r.banditLabel, 'Enemy');
   setPerspective('opponent');
   r = rawSideLabels(data);

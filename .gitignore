@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+cache/
+dist/
+.venv/
+# Local replay corpus and copyrighted source manuals are never committed
+Replays/
+*.pdf
+*.mp4

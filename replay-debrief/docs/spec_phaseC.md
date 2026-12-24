@@ -78,7 +78,7 @@ function fmtDur(s) { return (Math.round(s * 10) / 10).toFixed(1); }  // 93.48095
 
 ### `ui/tests/cdp_harness.py` — 3 new cases (25 total; cap ~425)
 ```
-legend-verbatim : replay194 -> __vfmLegend === ['Dave', 'CDRM13-DFC']; replay157 ->
+legend-verbatim : replay194 -> __vfmLegend === ['Dave', 'Bandit-A']; replay157 ->
                   ['Dave', '15'] (cache header strings exactly — no invented names)
 duration-format : replay194 dropdown option text matches /^replay194 \(93\.5s\)$/ (judge's
                   one-line DOM assertion; also HUD end_t renders '93.5' not the raw float)
@@ -121,4 +121,4 @@ help-overlay    : '?' key -> overlay visible, textContent contains 'Space', 'coc
 phase: C
 name: Help + polish — overlay, glossary, formatting, band labels
 total_phases: 4   (improvement pass A-D; Phase B closed at b485912)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

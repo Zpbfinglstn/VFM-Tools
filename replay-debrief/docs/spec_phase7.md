@@ -125,4 +125,4 @@ test_bootstrap_present    : splash + canvas ids + CONTROLS bootstrap call presen
 phase: 7
 name: Standalone packaging — single offline HTML file
 total_phases: 7   (project was 6; Dave's standalone directive added this phase)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

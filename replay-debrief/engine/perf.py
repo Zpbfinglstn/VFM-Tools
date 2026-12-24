@@ -6,11 +6,11 @@ and estimates: thrust/drag (energy curves vs altitude), max sustained turn,
 corner speed, stall/max-AoA proxy, and acceleration per jet.
 """
 import sys, os, json, math, struct, glob
-sys.path.insert(0, '/opt/data/cache/scratch')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vrb_parser import parse
 from review import Track, q_to_euler, wrap, G
 
-REPLAYS = '/workspace/Replays'
+REPLAYS = os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays')
 
 def load_pool():
     """Return {vehicle_id: [sample_dict, ...]} pooled across all replays."""

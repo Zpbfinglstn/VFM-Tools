@@ -1,6 +1,6 @@
 """Traversal-safe zero-dependency static server for the VFM debrief UI (Phase 2).
 
-Maps GET / -> ui/static/index.html, /static/<f> -> ui/static/<f>,
+Maps GET / -> src/index.html, /static/<f> -> src/<f>,
 /cache/<f> -> ui/cache/<f>; everything else 404s. Resolved paths must stay
 under their mapped root (realpath + commonpath), so /cache/../regime.py is a
 404 — engine code is never exposed. Reads the phase-1 cache only.
@@ -11,8 +11,8 @@ import os
 import sys
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
-_UI = os.path.dirname(os.path.abspath(__file__))
-STATIC = os.path.join(_UI, 'static')
+_UI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC = os.path.join(_UI, 'src')
 CACHE = os.path.join(_UI, 'cache')
 
 

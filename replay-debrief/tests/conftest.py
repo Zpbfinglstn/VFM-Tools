@@ -8,14 +8,10 @@ import os
 import sys
 
 _UI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ROOT = os.path.dirname(_UI)
-for _p in (_UI, _ROOT):
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (_HERE, os.path.join(_UI, 'tools'), os.path.join(_UI, 'engine')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-
-REPLAYS = '/workspace/Replays'
-REPLAY194 = os.path.join(REPLAYS, 'replay194.vrb')
-
 
 def pytest_configure(config):
     config.addinivalue_line(

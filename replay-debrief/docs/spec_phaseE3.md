@@ -72,7 +72,7 @@ export const PLANFORMS   // {T15,T16,T18,generic}: {pts:[[x,y,z],...], len, span
 export function jetType(data)
     // data.ledger.players matched against data.timeline.header.{dave_label,opp_label}
     // (EXACT strip+lower equality — judge's substring-trap tripwire: r157's "15" is a
-    // substring of "f-15destroyer"; contains/fuzzy would resolve T18 instead of generic)
+    // substring of "viper-15x"; contains/fuzzy would resolve T18 instead of generic)
     // -> vehicle 0/1/2 -> 'T15'/'T16'/'T18'; no match / no ledger / vehicle null ->
     // 'generic'. Pure, node-test.
 export function silhouette(model, quat, pos)  // -> rotated + INK_SCALE-scaled [[x,y,z],...]
@@ -138,4 +138,4 @@ ab-glow       : toggle abGlow -> tail-region pixel diff non-zero; off -> zero di
 phase: E3
 name: Jet silhouettes + cosmetic AB toggle
 total_phases: 5   (review pass E1-E5; E2 closed at 90211ac)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

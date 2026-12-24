@@ -42,7 +42,7 @@ export function parseReplaySet(entries)
     // entries = [{name, file handle}] from showDirectoryPicker OR multi-file input.
     // filter .vrb; pair .vri by BASENAME (optional — missing -> render-only, no gate data);
     // per replay: parse (vrbparse), player count from .vri (1v1 gate), jetType (EXACT match,
-    // f-15destroyer trap intact). -> [{name, data, gated:bool, playerCount}]. Pure, node-test.
+    // viper-15x trap intact). -> [{name, data, gated:bool, playerCount}]. Pure, node-test.
 export function initUpload()
     // initial screen: folder picker (primary) + file fallback; inject "Load replays…" topbar
     // control; populate <select id="replay">; wire in-viewer switch -> load. showDirectoryPicker
@@ -86,7 +86,7 @@ headless machine proof; the fallback file-input path + pure `parseReplaySet` car
 - Folder picker (`showDirectoryPicker`) is gesture-gated + native-dialog → visual lane; fallback
   file-input path + pure `parseReplaySet` carry the machine proof (CDP `setFileInputFiles`, E1 pattern).
 - 1v1 gate semantics unchanged from E1 (1v1 → analysis, multi-aircraft → render-only + badge);
-  jetType EXACT match (f-15destroyer trap) unchanged.
+  jetType EXACT match (viper-15x trap) unchanged.
 - upload.js ≤300 (~250 projected); no new constants; .vri pairing by basename.
 - No engine/doctrine text; verbatim rule untouched; file:// safe; screenshots 1600×900 pinned.
 - Item 7 (perspective) is **F3c** — this dropdown lists REPLAYS, not perspectives; per-player
@@ -96,4 +96,4 @@ headless machine proof; the fallback file-input path + pure `parseReplaySet` car
 phase: F3b
 name: In-viewer replay loading (item 6)
 total_phases: F-pass = F1, F2, F3a, F3b, F3c, F4 (F3a closed 6788add + aee6f19; F2 closed edcd7db)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

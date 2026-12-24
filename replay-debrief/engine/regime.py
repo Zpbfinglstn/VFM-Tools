@@ -13,7 +13,7 @@ from review import Track, q_to_euler, wrap, G
 import doctrine
 
 KT = 0.5144  # knots -> m/s
-REPLAYS = '/workspace/Replays'
+REPLAYS = os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays')
 
 # ---------- feature window ----------
 def window_features(D, O, i, j, bullets, dave_eid=None, win_s=1.5):
@@ -279,5 +279,5 @@ def debrief(vrb):
             + "\n\n" + run(vrb))
 
 if __name__ == '__main__':
-    vrb = sys.argv[1] if len(sys.argv)>1 else '/workspace/Replays/replay246.vrb'
+    vrb = sys.argv[1] if len(sys.argv)>1 else os.path.join(os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays'), 'replay246.vrb')
     print(debrief(vrb))

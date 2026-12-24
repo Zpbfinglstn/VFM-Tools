@@ -4,9 +4,10 @@ Recomputes telemetry from RAW keyframes (bypassing engine stats), then:
   (1) validates cached segment stats vs re-derived features,
   (2) validates each annotation's numeric claims vs re-derived telemetry.
 Runs across all 1v1 replays. Reports discrepancies."""
+import os
 import json, glob, math, re, collections
 
-CD = '/workspace/vfm-replay/ui/cache/replays'
+CD = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cache', 'replays')
 G = 9.81; KT = 0.5144; FT = 3.28084
 
 def fwd(q):

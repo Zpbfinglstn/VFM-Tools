@@ -128,4 +128,4 @@ multi-ac-gate    : replay157.vrb -> badge present, doctrine panel hidden, lesson
 phase: E1
 name: Upload flow + in-browser .vrb parsing + 1v1 gate
 total_phases: 5   (review pass E1-E5; E1 = Dave's item 1)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

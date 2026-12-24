@@ -5,7 +5,7 @@
 // IMPORTED from cockpit.js (single source). horizonWindow retained as a pure export
 // for node coverage; conePoints + its cross helper retired F2 step 0 (judge Issue 2,
 // architect ruling at 3272069 — cones gone per Dave, no F3/F4 reuse).
-import { project, lerpKf, fwd , tasToIas } from './render.js';
+import { project, lerpKf, fwd, tasToIas, layoutLabels, TEAM_BLUE, TEAM_RED } from './render.js';
 import { sideLabels, rawSideLabels, getPerspective, trackByKey, isMulti, trackKfs, isTrackActive } from './perspective.js';
 import { SETTINGS } from './settings.js';
 import { geometry, GUN, viewBasis, projectRel } from './cockpit.js';
@@ -240,28 +240,56 @@ function vectorLine(ctx, cam, pos, dir, color, w, h) { // F1: lift + nose, to sc
   ctx.lineWidth = 1;
 }
 
-function readout(ctx, cam, kfs, t, color, w, h) {
-  const st = lerpKf(kfs, t);
-  const p = project(st.pos, cam, w, h);
-  if (p.depth <= 0) return 0;
-  const lines = [];
-  if (SETTINGS.speedReadout) { // v11 §1: IAS + Mach (matches VFM replay viewer)
+function readoutLines(kfs, t) {
+  const st = lerpKf(kfs, t), lines = [];
+  if (SETTINGS.speedReadout) { // IAS + Mach, as on the game's HUD
     const ia = tasToIas(Math.hypot(st.vel[0], st.vel[1], st.vel[2]), st.pos[1]);
-    lines.push('SPD ' + ia.iasKt.toFixed(0) + ' KT  M ' + ia.mach.toFixed(2));
+    lines.push(ia.iasKt.toFixed(0) + ' kt  M ' + ia.mach.toFixed(2));
   }
+  if (SETTINGS.altReadout) lines.push(Math.round(st.pos[1] * 3.28084).toLocaleString('en-US') + ' ft');
   if (SETTINGS.aoaReadout) {
     const a = computeAoa(kfs, t);
-    lines.push('α ' + (a == null ? '—' : a.toFixed(1)));
+    lines.push('\u03b1 ' + (a == null ? '\u2014' : a.toFixed(0) + '\u00b0'));
   }
-  if (SETTINGS.altReadout) lines.push('ALT ' + (st.pos[1] * 3.28084).toFixed(0) + ' FT');
   if (SETTINGS.energyReadout) lines.push(readoutLine(kfs, t));
-  if (!lines.length) return 0;
-  ctx.font = '11px monospace'; ctx.fillStyle = color;
-  lines.forEach((s, i) => ctx.fillText(s, p.x + 10, p.y - 4 + i * 13));
-  return 1;
+  return lines;
 }
 
-export function drawAll(ctx, data, t, cam, view) {
+// Name + readouts per jet, placed so blocks never cover each other, a jet or the legend.
+function drawLabels(ctx, scene, targets, t, view) {
+  const lh = 13, blocks = [];
+  for (const m of scene.marks) {
+    if (m.x < -40 || m.y < -40 || m.x > view.w + 40 || m.y > view.h + 40) continue;
+    const tgt = targets.find(o => o.key === m.key);
+    const lines = [m.title].concat(tgt ? readoutLines(tgt.kfs, t) : []);
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    const w = Math.max(...lines.map(l => (ctx.measureText(l) || {}).width || 0)) + 10;
+    blocks.push(Object.assign({}, m, { lines, w, h: lines.length * lh + 6 }));
+  }
+  blocks.sort((a, b) => (b.major - a.major));   // self and bandit choose first
+  const boxes = layoutLabels(blocks, view, scene.taken);
+  blocks.forEach((o, i) => {
+    const b = boxes[i];
+    ctx.strokeStyle = o.color; ctx.globalAlpha = 0.55; ctx.lineWidth = 1;   // leader from jet to block
+    const ex = Math.min(b.x + b.w, Math.max(b.x, o.x)), ey = Math.min(b.y + b.h, Math.max(b.y, o.y));
+    const L = Math.hypot(ex - o.x, ey - o.y) || 1;
+    if (L > o.size / 2) {
+      ctx.beginPath(); ctx.moveTo(o.x + (ex - o.x) / L * o.size / 2, o.y + (ey - o.y) / L * o.size / 2); ctx.lineTo(ex, ey); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(8,14,26,0.62)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.textAlign = 'left';
+    o.lines.forEach((s, k) => {
+      ctx.font = (k ? '' : 'bold ') + '12px system-ui, sans-serif';
+      ctx.fillStyle = k ? '#e3ecf7' : o.color;
+      ctx.fillText(s, b.x + 5, b.y + 13 + k * lh);
+    });
+  });
+  return blocks.length;
+}
+
+export function drawAll(ctx, data, t, cam, view, scene = null) {   // scene: what drawScene returned
   const { w, h } = view;
   const kf = data.keyframes || {};
   // F3c: SELF/BANDIT track keys + labels from the perspective module — readouts and
@@ -285,11 +313,9 @@ export function drawAll(ctx, data, t, cam, view) {
         const isSelf = trObj.key === sl.self;
         const friendly = trObj.team != null && sl.selfTeam != null
           ? String(trObj.team) === String(sl.selfTeam) : isSelf;
-        return { kfs, color: (isSelf || friendly) ? '#44aaff' : '#ff6666' };
+        return { key: trObj.key, kfs, color: (isSelf || friendly) ? TEAM_BLUE : TEAM_RED };
       }).filter(Boolean)
-    : [{ kfs: dv, color: '#44aaff' }, { kfs: op, color: '#ff6666' }];
-  const wantReadout = SETTINGS.speedReadout || SETTINGS.aoaReadout
-                   || SETTINGS.altReadout || SETTINGS.energyReadout;
+    : [{ key: sl.self, kfs: dv, color: TEAM_BLUE }, { key: sl.bandit, kfs: op, color: TEAM_RED }];
   for (const tgt of targets) {
     const st = lerpKf(tgt.kfs, t);
     if (SETTINGS.noseVector) { // F1: attitude-forward to screen edge
@@ -300,8 +326,8 @@ export function drawAll(ctx, data, t, cam, view) {
       vectorLine(ctx, cam, st.pos, rotQ(st.quat, [0, 1, 0]), '#39c5cf', w, h);
       hook.lift++;
     }
-    if (wantReadout) hook.readouts += readout(ctx, cam, tgt.kfs, t, tgt.color, w, h);
   }
+  if (scene) hook.readouts = drawLabels(ctx, scene, targets, t, view);
   hook.esOn = !!SETTINGS.energyReadout;
   if (typeof window !== 'undefined') window.__vfmOverlays = hook;
 }
@@ -395,13 +421,13 @@ export function drawCockpitTracers(ctx, data, t, g, view, vo) {
     const on = p.depth > 1.5;
     const cx = on ? p.x : view.w / 2, cy = on ? p.y : view.h / 2;
     ctx.strokeStyle = '#7ee787'; ctx.lineWidth = 2;
-    const r = 14;
+    const r = 9;
     ctx.beginPath();
     ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
     ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
     ctx.stroke(); ctx.lineWidth = 1;
     ctx.fillStyle = '#d29922'; ctx.font = 'bold 11px monospace';
-    ctx.fillText('HIT', view.w / 2 + 44, 46); // v9 §1.3: beside GUN, clear of the hdg tape
+    ctx.fillText('HIT', cx + 13, cy - 6);
   }
   if (hitTaken) {                           // red edge vignette + HIT TAKEN banner
     const m = Math.min(view.w, view.h), M = Math.max(view.w, view.h);

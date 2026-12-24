@@ -130,4 +130,4 @@ updates: overlays-toggle asserts projectile pixels (not tip streaks) — committ
 phase: F2
 name: Ballistic tracers + trail-pct/legend proof + conePoints retire
 total_phases: 4   (F-pass = Dave's 8-item change request, F1-F4; F1 closed at d3b43a6)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

@@ -73,7 +73,7 @@ cockpit.js/hud.js/app.js/controls.js/doctrine.js/upload.js/jetmodels.js FROZEN f
 
 - Pure overlay/settings level; no engine, no doctrine text, no logic beyond trail-%/vectors/type.
 - REGIME_COLORS map, colorFor(), all strings, all selectors frozen (untouched here anyway).
-- Type exact-match rule stands (the `f-15destroyer` trap: r157 -> `generic`, never T18).
+- Type exact-match rule stands (the `viper-15x` trap: r157 -> `generic`, never T18).
 - Floor 41 -> 38 from THREE removals (ab-glow, raw-path-cone, gunRim-sample — premise died with
   the cone) — judge ratified the measured number; removals, not regressions.
 - overlays.js/settings.js <=300; render.js micro ran 8 vs the ≤6 budget — corrected as a
@@ -86,4 +86,4 @@ cockpit.js/hud.js/app.js/controls.js/doctrine.js/upload.js/jetmodels.js FROZEN f
 phase: F1
 name: Overlay rework — cones/AB out + slider + vectors + plane type
 total_phases: 4   (F-pass = Dave's 8-item change request, F1-F4; E review-pass E1-E5 closed)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

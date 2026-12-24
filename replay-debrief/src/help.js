@@ -1,8 +1,6 @@
-// Phase C: help overlay + jargon glossary. Pure LEAF module — imports NOTHING
-// (no ESM cycle, unlike the doctrine/app edges). GLOSSARY is the SINGLE SOURCE
-// for both this overlay and doctrine.js's panel tooltips (doctrine imports it).
-// These are NEW UI-side technical definitions, NOT cached doctrine commentary —
-// the verbatim rule covers doctrine strings only; panel annotations stay byte-identical.
+// Help: every shortcut, what the timeline marks mean, and the glossary. GLOSSARY is the single
+// source for this panel and for the tooltips on the Coach numbers (doctrine.js imports it).
+import { h, iconBtn, popover, panelHead, typing, layerOpen } from './ui.js';
 
 export const GLOSSARY = {
   RNG: 'range to bandit (ft)',
@@ -20,128 +18,47 @@ export const GLOSSARY = {
   LEAD: 'required gun lead angle (deg)',
   REGIME: 'classified flight-maneuver phase (Shaw BFM taxonomy label)',
   POSTURE: 'ATA/AA tracking-solution state (OFFENSE/DEFENSE/MUTUAL/NEUTRAL)',
-  GUN: 'lit when bandit inside gun envelope (rng <= 4,000 ft, da <= 45 deg, lead <= 18 deg)',
+  GUN: 'lit when bandit inside gun envelope (rng <= 5,000 ft, da <= 45 deg, lead <= 18 deg)',
+  LOCK: 'lock circle on the HUD: the solid arc is range (a full turn = 12,000 ft), the caret outside is his aspect (12 o\'clock = flying away, 6 = at you), a cross inside means he is outside the view',
+  HUD: 'LOCK/VERT, rounds left and the stick box (lower right) are worked out from the recorded motion and shots: the replay file does not store them',
   ES: 'specific energy = altitude + v²/2g — displayed in ft, computed in m; computed from telemetry (Es delta drives doctrine energy calls)',
 };
 
-// every key + mouse action, documented (help contract)
-const CONTROLS = [
-  'Space — play / pause',
-  '← / → — step to previous / next segment (smooth tween)',
-  '↑ / ↓ — playback speed (transport stepper, 0.25x – 16x)',
-  '[ / ] — previous / next replay',
-  'Home / End — jump to start / end',
-  'C — cockpit (first-person) view',
-  'E — energy (Es) readout near aircraft',
-  'G — energy-vs-time graph (bottom-right)',
-  'L or Lessons — lessons overlay (engine facts + curated refs)',
-  'D or Coach — doctrine panel',
-  '? — this help',
-  'drag — orbit camera  |  wheel — zoom  |  dblclick — reset view',
-  'scrub strip — click/drag to set time  |  dropdown — select replay',
+// every key and gesture, documented: [group, [keys separated by |, what it does]]
+const SHORTCUTS = [
+  ['Playback', [['Space', 'Play or pause'], ['Left|Right', 'Previous or next phase of the fight'], ['N', 'Jump to the next finding'],
+    ['Shift+N', 'Jump to the previous finding'], ['Up|Down', 'Faster or slower, 0.25x to 16x'], ['Home|End', 'Start or end']]],
+  ['View', [['C', 'Orbit or cockpit view'], ['E', 'Energy readout next to each jet'], ['G', 'Energy graph'],
+    ['Drag', 'Turn the camera, or look around in the cockpit'], ['Wheel / pinch', 'Zoom'], ['Double-click / double-tap', 'Reset the view']]],
+  ['Panels', [['D', 'Coach'], ['L', 'Lessons'], ['?', 'This help'], ['Esc', 'Close what is open']]],
+  ['Replays', [['R', 'Replay library and trends'], ['[|]', 'Previous or next replay in the library list']]],
 ];
-
-let overlay = null, helpBtn = null, shown = false;
-
-function buildOverlay() {
-  overlay.textContent = '';
-  const head = document.createElement('div'); // v6 §1: sticky header + explicit ×
-  head.className = 'panel-head';
-  const hs = document.createElement('span');
-  hs.textContent = 'Controls';
-  const x = document.createElement('button');
-  x.className = 'panel-x'; x.textContent = '\u00d7';
-  x.setAttribute('aria-label', 'close controls help');
-  x.addEventListener('click', close);
-  head.append(hs, x);
-  overlay.appendChild(head);
-  const ul = document.createElement('ul');
-  for (const c of CONTROLS) {
-    const li = document.createElement('li');
-    li.textContent = c;
-    ul.appendChild(li);
-  }
-  overlay.appendChild(ul);
-  const h2 = document.createElement('h2');
-  h2.textContent = 'Glossary';
-  overlay.appendChild(h2);
-  const dl = document.createElement('dl');
-  for (const [term, def] of Object.entries(GLOSSARY)) {
-    const dt = document.createElement('dt');
-    dt.textContent = term;
-    const dd = document.createElement('dd');
-    dd.textContent = def;
-    dl.appendChild(dt);
-    dl.appendChild(dd);
-  }
-  overlay.appendChild(dl);
-}
-
-function close() {
-  if (!shown) return;
-  shown = false;
-  if (overlay) overlay.style.display = 'none';
-  if (helpBtn) helpBtn.classList.remove('help-active');
-}
-function toggle() {
-  shown = !shown;
-  if (overlay) overlay.style.display = shown ? '' : 'none';
-  if (helpBtn) helpBtn.classList.toggle('help-active', shown);
-  // v6 §1: mutual exclusion
-  if (shown) window.dispatchEvent(new CustomEvent('vfm-panel-open', { detail: 'help' }));
-}
-function wireDismiss() { // v6 §1: Escape + tap-outside (button/overlay interior exempt)
-  window.addEventListener('keydown', ev => { if (ev.key === 'Escape') close(); });
-  window.addEventListener('pointerdown', ev => {
-    if (!shown) return;
-    if ((overlay && overlay.contains(ev.target)) || (helpBtn && helpBtn.contains(ev.target))) return;
-    close();
-  }, true);
-  window.addEventListener('vfm-panel-open', ev => { if (ev.detail !== 'help') close(); });
-}
-
-function inject() {
-  const style = document.createElement('style');
-  style.textContent = `#helpoverlay { position: fixed; left: 50%; top: 50%;
-      transform: translate(-50%,-50%); max-width: 34rem; max-height: 80vh;
-      overflow-y: auto; z-index: 20; background: rgba(11,16,32,0.96);
-      border: 1px solid #22334f; border-radius: 8px; padding: 1rem 1.2rem;
-      font-size: 0.85rem; line-height: 1.5; color: #cfe0f5; }
-    #helpoverlay h2 { font-size: 0.95rem; margin: 0.6rem 0 0.3rem; color: #58a6ff; }
-    #helpoverlay ul { margin: 0 0 0.4rem; padding-left: 1.1rem; }
-    #helpoverlay dl { margin: 0; display: grid; grid-template-columns: auto 1fr;
-      gap: 0.1rem 0.6rem; }
-    #helpoverlay dt { font-weight: 700; color: #d29922; }
-    #helpoverlay dd { margin: 0; }
-    #topbar button.help-active { background: #1f6feb; color: #fff; }
-    #helpoverlay .panel-head { position: sticky; top: -1rem; display: flex;
-      justify-content: space-between; align-items: center; background: #0d1526;
-      margin: -1rem -1.2rem 0.5rem; padding: 0.5rem 0.6rem 0.5rem 1.2rem; z-index: 2; }
-    #helpoverlay .panel-head span { font-size: 0.95rem; color: #58a6ff; font-weight: 700; }
-    #helpoverlay .panel-x { min-width: 40px; min-height: 40px; font-size: 1.15rem;
-      line-height: 1; padding: 0; border: none; background: transparent; color: #8fa3bf; }`; // v5: #controls gone
-  document.head.appendChild(style);
-  overlay = document.createElement('div');
-  overlay.id = 'helpoverlay';
-  overlay.style.display = 'none'; // DEFAULT HIDDEN — help is opt-in
-  document.body.appendChild(overlay);
-  buildOverlay();
-  helpBtn = document.createElement('button');
-  helpBtn.textContent = 'Controls'; // Dave item 2: rename "?" -> "Controls"
-  helpBtn.setAttribute('aria-label', 'controls');
-  helpBtn.addEventListener('click', toggle);
-  const controls = document.getElementById('controls');
-  (controls || document.getElementById('topbar')).appendChild(helpBtn);
-}
+// colours match doctrine.js drawBands / drawEventMarkers
+const MARKS = [['#f85149', 'dot', 'Mistake that cost you'], ['#e3b341', 'dot', 'Warning'], ['#8b949e', 'dot', 'Note'], ['#3fb950', 'dot', 'Done well'],
+  ['#44aaff', 'bar', 'You fired'], ['#f0883e', 'bar', 'Bandit fired'], ['#f85149', 'bar', 'A hit on either jet']];
 
 export function initHelp() {
-  inject();
-  wireDismiss();
+  const panel = h('div', { id: 'helpoverlay', class: 'pop pop-wide', role: 'dialog', 'aria-label': 'Help' });
+  let btn = null;
+  const pop = popover(panel, () => btn, 'help');
+  panel.append(panelHead('Shortcuts and help', 'close controls help', pop.close));
+  const cols = h('div', { class: 'help-cols' });
+  for (const [title, rows] of SHORTCUTS) cols.append(h('section', null, h('h3', { text: title }),
+    ...rows.map(([keys, what]) => h('div', { class: 'help-row' }, h('span', { class: 'keys' }, ...keys.split('|').map(k => h('kbd', { text: k }))), h('span', { text: what })))));
+  panel.append(cols, h('h3', { text: 'Timeline' }),
+    h('p', { text: 'The coloured band shows the phases of the fight; click or drag anywhere to go there. Marks below the band:' }),
+    h('div', { class: 'help-marks' }, ...MARKS.map(([color, kind, text]) => {
+      const m = h('span', { class: 'mark-' + kind }); m.style.background = color;
+      return h('span', { class: 'help-mark' }, m, text);
+    })),
+    h('h3', { text: 'Glossary' }),
+    h('dl', null, ...Object.entries(GLOSSARY).flatMap(([t, d]) => [h('dt', { text: t }), h('dd', { text: d })])));
+  document.body.appendChild(panel);
+  btn = iconBtn('help', 'controls', pop.toggle, { text: 'Help', id: 'vfm-helpbtn', title: 'Shortcuts, timeline key and glossary (?)' });
+  document.getElementById('tb-more').appendChild(btn);
   window.addEventListener('keydown', ev => {
-    const tag = ((ev.target && ev.target.tagName) || '').toUpperCase();
-    if (tag === 'SELECT' || tag === 'INPUT') return; // same guard as controls/doctrine
-    if (ev.key !== '?') return; // '?' = Shift+/ on US layouts
+    if (ev.key !== '?' || typing(ev) || layerOpen()) return;   // '?' = Shift+/ on US layouts
     ev.preventDefault();
-    toggle();
+    pop.toggle();
   });
 }

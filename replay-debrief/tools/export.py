@@ -14,14 +14,15 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 
-_UI = os.path.dirname(os.path.abspath(__file__))
-if _UI not in sys.path:
-    sys.path.insert(0, _UI)
+_TOOLS = os.path.dirname(os.path.abspath(__file__))
+_UI = os.path.dirname(_TOOLS)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
 
 import debrief_json  # noqa: E402  (path setup must run first)
 
-DEFAULT_REPLAYS = '/workspace/Replays'
-DEFAULT_CACHE = os.path.join(_UI, 'cache')
+DEFAULT_REPLAYS = os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(_UI), 'Replays')
+DEFAULT_CACHE = os.environ.get('VFM_CACHE') or os.path.join(_UI, 'cache')
 END_RE = re.compile(r'^Match ended: (.+?) wins!?$', re.I)
 KILL_RE = re.compile(r'^(.+?) killed (.+?) with (.+?)\.?$')
 
@@ -63,18 +64,21 @@ def _atomic_write_json(path, obj):
 
 
 def export_one(vrb_path, cache_dir, force=False):
-    """-> "ok" | "skipped" | "error:<msg>". Skips when the cache file exists
-    with schema==1 (unless force); validates against .vri BEFORE writing;
-    FormatDriftError/validation failures propagate as error:<msg>."""
+    """-> "ok" | "skipped" | "error:<msg>". Skips when the cache file exists with
+    schema==1 AND a recorded ledger['draw'] verdict (unless force) — entries from
+    before draws were recorded are rebuilt so coach and library share one rule;
+    validates against .vri BEFORE writing; FormatDriftError/validation failures
+    propagate as error:<msg>."""
     name = os.path.splitext(os.path.basename(vrb_path))[0]
     out = os.path.join(cache_dir, 'replays', name + '.json')
     if not force and os.path.exists(out):
         try:
             with open(out) as f:
-                if json.load(f).get('schema') == debrief_json.SCHEMA:
-                    return 'skipped'
+                cached = json.load(f)
+            if cached.get('schema') == debrief_json.SCHEMA and 'draw' in (cached.get('ledger') or {}):
+                return 'skipped'
         except (ValueError, OSError):
-            pass  # corrupt/partial -> rebuild
+            pass  # corrupt/partial/pre-v17 -> rebuild
     try:
         rep = debrief_json.build(vrb_path)
         vri_path = os.path.splitext(vrb_path)[0] + '.vri'
@@ -175,6 +179,11 @@ def main(argv=None):
     ap.add_argument('--index-only', action='store_true')
     ap.add_argument('--limit', type=int, default=0)
     a = ap.parse_args(argv)
+
+    if not os.path.isdir(a.replays):
+        print(f'No replays folder at {a.replays} — put .vrb/.vri files there, '
+              f'or set VFM_REPLAYS to the folder.', file=sys.stderr)
+        return 1
 
     if a.index_only:
         index = build_index(a.cache, a.replays)

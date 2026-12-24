@@ -20,7 +20,7 @@ import json, os, re, struct, sys, glob
 from collections import Counter, defaultdict
 from datetime import datetime
 
-REPLAY_DIR = "/workspace/Replays"
+REPLAY_DIR = os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays')
 ME = "Dave"
 
 def load_replays():

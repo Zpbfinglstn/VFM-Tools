@@ -1,15 +1,13 @@
-// Phase E4: F-16-style cockpit HUD chrome (Dave's item 4). Leaf-ish: imports
-// { GUN, FOV_V_DEG, viewBasis, projectRel, bankDeg } from cockpit.js + fwd from
-// render.js — envelope/FOV/projection single sources (overlays.js pattern, NO
-// cycle; cockpit.js must NEVER import this module). F3a (Dave item 5, supersedes
-// E4 screen-lock): the horizon/ladder/pipper render in the ATTITUDE frame —
-// rotated by bank about the boresight — while tape/cue stay screen-fixed readouts;
-// a look-around drag rotates the scene only, the HUD stays nose-aligned.
-// Zero re-typed 900/45/25/50 — funnel radius rides GUN + FOV.
+// Cockpit HUD, drawn to match the game's own (see the measured layout further down).
+// Imports the camera, envelope and funnel geometry from cockpit.js; cockpit.js must never
+// import this module. The ladder, gun cross, funnel, flight path marker and lock circle are
+// world-aligned and move when the user looks around; dials and numbers stay on the screen.
 import { GUN, FOV_V_DEG, viewBasis, projectRel, bankDeg, focalPx, rotQ } from './cockpit.js';
 import { fwd, tasToIas } from './render.js';
 // v4 note
 import { SETTINGS } from './settings.js';
+// GUN_LOAD (500-round load) lives with the other game numbers — game-numbers.js
+import { GUN_LOAD } from './game-numbers.js';
 
 const DEG = 180 / Math.PI;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; // v4: local vector sub (cockpit.js keeps its own private)
@@ -24,7 +22,7 @@ export const N_MAX = 9;
 // formula blew up below corner speed (claimed 54deg/s at 180 kt) and lit PULL:
 // YES dead-six; the new cue is actionable-only: 'GUN' inside the envelope,
 // 'LEAD' when a capture solution exists, null (hidden) otherwise.
-const VCORNER_KT = { T15: 485, T18: 445 }; // v16: measured IAS corner peaks across the 247-replay corpus (Gemini audit: T-15's 539 was a TAS leftover); default T16: 460 kt
+const VCORNER_KT = { T15: 485, T18: 445 }; // v16: reference speeds for the LEAD cue only, not re-measured by tools/measure_numbers.mjs and never quoted to the pilot; default T16: 460 kt
 export function pullCue(g, opts = {}) {
   const nMax = opts.nMax > 1 ? opts.nMax : N_MAX;
   if (!g || !Array.isArray(g.vel) || !(g.rng >= 1) || !(g.da >= 0)) return null;
@@ -60,120 +58,215 @@ export function funnelRadiusPx(view) {
   return f * Math.tan(GUN.ASPECT_LIMIT_DEG / DEG);
 }
 
-function drawLadder(ctx, g, view, vo) {
-  // v9 §1.2: NOSE-LOCKED HUD GLASS — ladder rungs, zenith, nadir and the
-  // boresight cross project in 3D through viewBasis(g, vo) (NOT fixed to screen
-  // center) and clip to a virtual glass box around the projected nose
-  // (+/-16deg horizontal x +/-14deg vertical). Looking sideways slides the HUD
-  // off-screen like looking out the side canopy. a=0 rung keeps the 0.9-alpha
-  // solid style (attitude_tracking's PCA color filter depends on it).
-  const { w, h } = view;
-  const f = focalPx(view); // v10 §2.1: HUD glass scales with cockpit FOV
-  const b = viewBasis(g, vo);
-  const fq = g.dave.quat;
-  const F = fwd(fq);
-  const eye = g.dave.pos;
-  // glass box centered on the projected nose
-  const pn = projectRel(b, view, scale(F, 1000));
-  if (!(pn.depth > 0)) return;
-  // glass box: ±16deg horizontal (spec) x ±26deg vertical — the spec's ±14deg
-  // vertical clipped the a=0 horizon rung whenever nose pitch exceeded 14deg
-  // (contractual anchor r116@171.19 sits at pitch 16.3deg -> rung invisible,
-  // attitude-tracking n=0). ±26deg keeps the slide-off-nose behaviour with the
-  // horizon legible; deviation recorded in GEMINI_REVIEW.md.
-  const gw = f * Math.tan(16 / DEG), gh = f * Math.tan(26 / DEG);
-  const inGlass = q => Math.abs(q.x - pn.x) <= gw && Math.abs(q.y - pn.y) <= gh;
-  // horizontal nose azimuth (ladder rungs stay horizontal-world lines)
-  const hn = Math.hypot(F[0], F[2]) || 1;
-  const Hhat = [F[0] / hn, 0, F[2] / hn];
-  // v9 fix: rung direction = WORLD-horizontal perpendicular to the nose azimuth —
-  // NOT camera-right (b.R maps to pure screen-x by construction, which would keep
-  // rungs horizontal at any bank). World-horizontal rungs project through the
-  // camera basis so they tilt with bank exactly like the old screen-rotate model.
-  const Hperp = [-Hhat[2], 0, Hhat[0]];
-  ctx.font = '10px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  for (let a = -80; a <= 80; a += 10) {
-    const ca = Math.cos(a / DEG), sa = Math.sin(a / DEG);
-    const cen = [eye[0] + (Hhat[0] * ca) * 1000, eye[1] + sa * 1000,
-                 eye[2] + (Hhat[2] * ca) * 1000];
-    const q = projectRel(b, view, sub(cen, eye));
-    if (!(q.depth > 0) || !inGlass(q)) continue; // glass clip
-    const halfM = a === 0 ? 100 : 60; // rung half-length (m at 1 km => px scale)
-    const p1 = projectRel(b, view, sub([cen[0] - Hperp[0] * halfM, cen[1],
-                                        cen[2] - Hperp[2] * halfM], eye));
-    const p2 = projectRel(b, view, sub([cen[0] + Hperp[0] * halfM, cen[1],
-                                        cen[2] + Hperp[2] * halfM], eye));
-    ctx.strokeStyle = a === 0 ? 'rgba(207,224,245,0.9)' : 'rgba(207,224,245,0.45)';
-    ctx.lineWidth = a === 0 ? 1.5 : 1;
-    ctx.setLineDash(a === 0 || a > 0 ? [] : [6, 4]);
-    ctx.beginPath();
-    if (p1.depth > 0) { ctx.moveTo(p1.x, p1.y); ctx.lineTo(q.x, q.y); }
-    if (p2.depth > 0) { ctx.moveTo(q.x, q.y); ctx.lineTo(p2.x, p2.y); }
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (p1.depth > 0) {
-      ctx.fillStyle = 'rgba(207,224,245,0.7)';
-      ctx.fillText(String(a), p1.x - 10, p1.y + 3);
-    }
+// ---- the game's HUD, measured from v1.2.9 video (1920x1080) -----------------------
+// Every size below is a fraction of the video's frame height, so S (layout height in
+// pixels) scales the whole face. Positions are offsets from the nose mark.
+const INK = '172,238,122';                          // phosphor green
+const ink = (a = 0.95) => `rgba(${INK},${a})`;
+const FONT = '"Arial Rounded MT Bold", Arial, "Liberation Sans", system-ui, sans-serif';
+const FACE = {
+  dialX: [-0.333, 0.36], dialY: 0.06, dotR: 0.054, arcR: 0.062, needle: [0.036, 0.053],
+  rightCol: -0.286, gY: -0.103, rateY: -0.051,      // G over turn rate, right-aligned
+  leftCol: -0.398, machY: 0.19, alphaY: 0.234, modeX: -0.286, gunY: 0.294, roundsY: 0.335,
+  headY: -0.145, headNumY: -0.103, gridX: 0.352, gridY: 0.296, gridHalf: 0.037,
+  lockR: 0.0475, big: 0.047, mid: 0.04, small: 0.034,   // font sizes (big = dial numbers)
+};
+
+export function hudLayout(view, shift = 0) {
+  const w = view.w, h = view.h;
+  const S = Math.max(240, Math.min(0.84 * h, (w - 20) / 0.87));
+  // an open side panel covers the right edge: pull the right-hand column in front of it
+  const rightMax = w - shift - 0.072 * S - 4;
+  return { S, cx: w / 2, cy: h / 2, rx: Math.min(w / 2 + FACE.dialX[1] * S, rightMax),
+    lw: Math.max(1.5, 0.0039 * S) };
+}
+
+function text(ctx, L, s, x, y, size, align = 'center', maxW = undefined) {
+  ctx.font = `600 ${Math.max(10, size * L.S).toFixed(1)}px ${FONT}`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillStyle = ink();
+  if (maxW) ctx.fillText(s, x, y, maxW); else ctx.fillText(s, x, y);
+  ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+}
+
+// Round dial: ten dots, the value in the middle, a short needle (one turn per `turn` units)
+// and an outer arc growing from 9 o'clock, clockwise when the value is rising.
+function drawDial(ctx, L, x, y, value, turn, sweepDeg) {
+  const { S } = L, TAU = 2 * Math.PI;
+  ctx.fillStyle = ink();
+  for (let i = 0; i < 10; i++) {
+    const a = i / 10 * TAU;
+    ctx.beginPath(); ctx.arc(x + Math.sin(a) * FACE.dotR * S, y - Math.cos(a) * FACE.dotR * S, Math.max(1.2, 0.0037 * S), 0, TAU); ctx.fill();
   }
-  // zenith star + nadir circle-cross (3D, glass-clipped)
-  const zen = projectRel(b, view, [0, 1000, 0]);
-  if (zen.depth > 0 && inGlass(zen)) {
-    ctx.strokeStyle = 'rgba(207,224,245,0.8)'; ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const [dx, dy] of [[0, -8], [0, 8], [-8, 0], [8, 0]]) {
-      ctx.moveTo(zen.x + dx * 0.35, zen.y + dy * 0.35); ctx.lineTo(zen.x + dx, zen.y + dy);
-    }
-    ctx.stroke();
-  }
-  const nad = projectRel(b, view, [0, -1000, 0]);
-  if (nad.depth > 0 && inGlass(nad)) {
-    ctx.strokeStyle = 'rgba(207,224,245,0.8)'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(nad.x, nad.y, 7, 0, 2 * Math.PI); ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(nad.x - 4, nad.y); ctx.lineTo(nad.x + 4, nad.y);
-    ctx.moveTo(nad.x, nad.y - 4); ctx.lineTo(nad.x, nad.y + 4);
-    ctx.stroke();
-  }
-  // v13 §2.3: gun cross at the TRUE +1.8deg gun boresight (g.gunDir) — the
-  // funnel opens right beneath it (video_1.mp4); subtle waterline at fwd.
-  const pg = projectRel(b, view, scale(g.gunDir || F, 1000));
-  if (pg.depth > 0) {
-    ctx.strokeStyle = 'rgba(155,232,112,0.95)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(pg.x - 6, pg.y); ctx.lineTo(pg.x - 2, pg.y);
-    ctx.moveTo(pg.x + 2, pg.y); ctx.lineTo(pg.x + 6, pg.y);
-    ctx.moveTo(pg.x, pg.y - 6); ctx.lineTo(pg.x, pg.y - 2);
-    ctx.moveTo(pg.x, pg.y + 2); ctx.lineTo(pg.x, pg.y + 6);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = 'rgba(63,185,80,0.5)';
-  ctx.lineWidth = 1;
+  const a = value / turn * TAU;
+  ctx.strokeStyle = ink(); ctx.lineWidth = L.lw * 1.3;
   ctx.beginPath();
-  ctx.moveTo(pn.x - 3, pn.y); ctx.lineTo(pn.x + 3, pn.y);
+  ctx.moveTo(x + Math.sin(a) * FACE.needle[0] * S, y - Math.cos(a) * FACE.needle[0] * S);
+  ctx.lineTo(x + Math.sin(a) * FACE.needle[1] * S, y - Math.cos(a) * FACE.needle[1] * S);
   ctx.stroke();
-  ctx.textAlign = 'left';
-  // v9 §1.2: nose reference chevron when the head is off the nose (>0.20 rad)
-  if (vo && (Math.abs(vo.yaw) > 0.20 || Math.abs(vo.pitch) > 0.20)) {
-    ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    if (pn.x > 8 && pn.x < w - 8 && pn.y > 8 && pn.y < h - 8) {
-      ctx.moveTo(pn.x - 7, pn.y + 5); ctx.lineTo(pn.x, pn.y - 3); ctx.lineTo(pn.x + 7, pn.y + 5);
-    } else { // edge arrow pointing back toward the nose
-      const ang = Math.atan2(pn.y - h / 2, pn.x - w / 2);
-      const m = 22;
-      const ex = w / 2 + Math.cos(ang) * (w / 2 - m), ey = h / 2 + Math.sin(ang) * (h / 2 - m);
-      ctx.save(); ctx.translate(ex, ey); ctx.rotate(ang);
-      ctx.moveTo(8, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6);
-      ctx.closePath(); ctx.stroke(); ctx.restore();
+  const sweep = Math.max(-180, Math.min(180, sweepDeg)) / DEG;
+  if (Math.abs(sweep) > 0.05) {
+    ctx.lineWidth = L.lw * 1.2;
+    ctx.beginPath(); ctx.arc(x, y, FACE.arcR * S, Math.PI, Math.PI + sweep, sweep < 0); ctx.stroke();
+  }
+  const s = String(Math.round(value));
+  text(ctx, L, s, x, y, FACE.big, 'center', Math.min(0.09, 0.0215 * s.length) * S);   // the game's digits are narrow
+}
+
+function drawReadouts(ctx, g, L, rounds) {
+  const { S, cx, cy } = L, at = (fx, fy) => [cx + fx * S, cy + fy * S];
+  const air = tasToIas(Math.hypot(...(g.vel || [0, 0, 0])), g.alt || 0);
+  const num = (v, d) => (Number.isFinite(v) ? v : 0).toFixed(d);
+  let [x, y] = at(FACE.rightCol, FACE.gY);
+  text(ctx, L, num(g.nz ?? g.gLoad, 1), x, y, FACE.mid, 'right');
+  text(ctx, L, num(g.turnDps, 1), x, cy + FACE.rateY * S, FACE.mid, 'right');
+  [x, y] = at(FACE.dialX[0], FACE.dialY);
+  drawDial(ctx, L, x, y, air.iasKt, 100, (g.iasRate || 0) * 10);               // half turn = 18 kt/s
+  drawDial(ctx, L, L.rx, y, (g.alt || 0) * 3.28084, 1000, (g.climbMs || 0) * 1.8);   // half turn = 100 m/s
+  [x, y] = at(FACE.leftCol, FACE.machY);
+  text(ctx, L, 'M', x, y, FACE.small, 'left');
+  text(ctx, L, air.mach.toFixed(2), x + 0.04 * S, y, FACE.mid, 'left');
+  y = cy + FACE.alphaY * S;
+  text(ctx, L, '\u03b1', x, y, FACE.small, 'left');
+  text(ctx, L, num(g.alphaDeg, 0), x + 0.04 * S, y, FACE.mid, 'left');
+  text(ctx, L, g.radarLock ? 'LOCK' : 'VERT', cx + FACE.modeX * S, y, FACE.small, 'left');
+  x = cx + FACE.dialX[0] * S;
+  text(ctx, L, 'GUN', x, cy + FACE.gunY * S, FACE.big);
+  text(ctx, L, String(rounds), x, cy + FACE.roundsY * S, FACE.mid);
+  // heading: solid triangle on a short bar that slides toward the slip, number below
+  const hy = cy + FACE.headY * S, k = 0.0165 * S;
+  ctx.fillStyle = ink();
+  ctx.beginPath(); ctx.moveTo(cx, hy - k * 1.45); ctx.lineTo(cx + k, hy); ctx.lineTo(cx - k, hy); ctx.closePath(); ctx.fill();
+  const slip = Math.max(-6, Math.min(6, g.slipDeg || 0)) * 0.0093 * S;
+  ctx.fillRect(cx - k + slip, hy + 2, 2 * k, Math.max(2, 0.008 * S));
+  text(ctx, L, String(Math.round(g.hdg || 0) % 360), cx, cy + FACE.headNumY * S, FACE.mid);
+  // stick box: the ring drops with pull and slides with roll
+  const bx = L.rx, by = cy + FACE.gridY * S, q = FACE.gridHalf * S;
+  ctx.strokeStyle = ink(0.8); ctx.lineWidth = L.lw * 0.8;
+  ctx.strokeRect(bx - q, by - q, 2 * q, 2 * q);
+  ctx.beginPath(); ctx.moveTo(bx - q, by); ctx.lineTo(bx + q, by); ctx.moveTo(bx, by - q); ctx.lineTo(bx, by + q); ctx.stroke();
+  const lim = v => Math.max(-1, Math.min(1, v || 0));
+  ctx.lineWidth = L.lw;
+  ctx.beginPath(); ctx.arc(bx + lim((g.rollDps || 0) / 200) * q * 0.85, by + lim(((g.nz ?? 1) - 1) / 8) * q * 0.85, 0.007 * S, 0, 2 * Math.PI); ctx.stroke();
+}
+
+// Rungs every 5 degrees on true lines of equal pitch (they curve near the zenith), split
+// around the centre, numbered at both ends; dashed below the horizon.
+function drawLadder(ctx, g, view, vo, L, lock) {
+  const b = viewBasis(g, vo), F = fwd(g.dave.quat);
+  const nose = projectRel(b, view, scale(F, 1000));
+  if (!(nose.depth > 0)) return;
+  const f = focalPx(view), az0 = Math.atan2(F[0], F[2]);
+  const keep = Math.max(f * Math.tan(13 / DEG), 0.2 * L.S);            // only near the nose, as on the glass
+  const every = f * Math.tan(5 / DEG) < 0.2 * L.S ? 10 : 5;             // zoomed out: number every other rung
+  const [inner, outer] = [Math.max(1.3, 0.027 * L.S / f * DEG), Math.max(4.2, 0.088 * L.S / f * DEG)];
+  ctx.lineWidth = L.lw * 0.85;
+  const pt = (el, da) => {
+    const c = Math.cos(el / DEG), off = Math.min(1.2, da / DEG / Math.max(0.2, c)), a = az0 + off;
+    return projectRel(b, view, [Math.sin(a) * c * 1000, Math.sin(el / DEG) * 1000, Math.cos(a) * c * 1000]);
+  };
+  for (let el = -85; el <= 85; el += 5) {
+    const mid = pt(el, 0);
+    if (!(mid.depth > 0) || Math.hypot(mid.x - nose.x, mid.y - nose.y) > keep) continue;
+    const ext = el === 0 ? outer * 1.7 : outer;
+    ctx.strokeStyle = ink(el === 0 ? 0.95 : 0.8);
+    for (const sg of [-1, 1]) {
+      const pts = [0, 0.25, 0.5, 0.75, 1].map(k => pt(el, sg * (inner + (ext - inner) * k))).filter(p => p.depth > 0);
+      if (pts.length < 5) continue;
+      ctx.setLineDash(el < 0 ? [0.012 * L.S, 0.007 * L.S] : []);
+      ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.stroke();
+      ctx.setLineDash([]);
+      const tip = pts[4], t2 = pts[3], n = Math.hypot(tip.x - t2.x, tip.y - t2.y) || 1;
+      if (el !== 0) {                                                  // inner tick points at the horizon
+        const hz = pt(el - Math.sign(el) * 1, sg * inner), q0 = pts[0], m = Math.hypot(hz.x - q0.x, hz.y - q0.y) || 1;
+        ctx.beginPath(); ctx.moveTo(q0.x, q0.y);
+        ctx.lineTo(q0.x + (hz.x - q0.x) / m * 0.012 * L.S, q0.y + (hz.y - q0.y) / m * 0.012 * L.S); ctx.stroke();
+      }
+      if (el % every) continue;
+      const d = 0.02 * L.S, x = tip.x + (tip.x - t2.x) / n * d, y = tip.y + (tip.y - t2.y) / n * d;
+      if (lock && Math.hypot(x - lock.x, y - lock.y) < lock.r * 1.4) continue;     // keep the target clear
+      if (Math.abs(x - L.cx) < 0.05 * L.S && y > L.cy + (FACE.headY - 0.03) * L.S && y < L.cy + (FACE.headNumY + 0.025) * L.S) continue;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(sg * (tip.y - t2.y), sg * (tip.x - t2.x)));   // numbers bank with their rung
+      text(ctx, L, String(el), 0, 0, 0.026);
+      ctx.restore();
     }
-    ctx.stroke();
   }
 }
 
-function drawFunnel(ctx, g, view, vo) {
+function drawNoseMarks(ctx, g, view, vo, L) {
+  const b = viewBasis(g, vo), { S } = L;
+  const cross = projectRel(b, view, scale(g.gunDir || fwd(g.dave.quat), 1000));
+  ctx.strokeStyle = ink(); ctx.lineWidth = L.lw * 1.15;
+  if (cross.depth > 0) {                                               // gun cross
+    const a = 0.0135 * S;
+    ctx.beginPath(); ctx.moveTo(cross.x - a, cross.y); ctx.lineTo(cross.x + a, cross.y);
+    ctx.moveTo(cross.x, cross.y - a); ctx.lineTo(cross.x, cross.y + a); ctx.stroke();
+  }
+  const n = projectRel(b, view, scale(fwd(g.dave.quat), 1000));
+  if (n.depth > 0) {                                                   // -v- nose mark
+    const a = 0.036 * S, c = 0.016 * S, d = 0.02 * S, y = n.y - d / 2;
+    ctx.beginPath(); ctx.moveTo(n.x - a, y); ctx.lineTo(n.x - c, y); ctx.lineTo(n.x, y + d); ctx.lineTo(n.x + c, y); ctx.lineTo(n.x + a, y); ctx.stroke();
+  }
+  const v = g.vel || [0, 0, 0], sp = Math.hypot(...v);
+  const p = sp >= 1 ? projectRel(b, view, scale(v, 1000 / sp)) : null;
+  if (p && p.depth > 0) {                                              // flight path marker
+    const r = 0.0165 * S, k = 0.017 * S;
+    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 2 * Math.PI);
+    ctx.moveTo(p.x - r, p.y); ctx.lineTo(p.x - r - k, p.y); ctx.moveTo(p.x + r, p.y); ctx.lineTo(p.x + r + k, p.y);
+    ctx.moveTo(p.x, p.y - r); ctx.lineTo(p.x, p.y - r - k); ctx.stroke();
+  }
+  // looking around: a small pointer back toward the nose (ours, not the game's)
+  if (vo && (Math.abs(vo.yaw) > 0.2 || Math.abs(vo.pitch) > 0.2) && !(n.depth > 0 && n.x > 8 && n.x < view.w - 8 && n.y > 8 && n.y < view.h - 8)) {
+    const ang = Math.atan2(-n.yc, n.xc), m = 22;
+    ctx.save(); ctx.translate(view.w / 2 + Math.cos(ang) * (view.w / 2 - m), view.h / 2 + Math.sin(ang) * (view.h / 2 - m)); ctx.rotate(ang);
+    ctx.strokeStyle = '#8fc1ff'; ctx.beginPath(); ctx.moveTo(-5, -6); ctx.lineTo(5, 0); ctx.lineTo(-5, 6); ctx.stroke(); ctx.restore();
+  }
+}
+
+// The lock circle doubles as a range clock: solid from 12 o'clock clockwise, 12,000 ft for a
+// full turn, the rest dashed, a tick inside at the end. The caret outside shows which way
+// the target flies as seen from above with the line of sight up: 12 = straight away, 6 = at
+// you. When he leaves the view the circle waits at the edge with a cross in it.
+export function lockCircle(g, view, vo, L, shift = 0) {
+  if (!g.radarLock || !g.opp) return null;
+  const b = viewBasis(g, vo), p = projectRel(b, view, sub(g.opp.pos, g.dave.pos)), r = FACE.lockR * L.S;
+  const box = [r + 8, r + 8, view.w - shift - r - 8, view.h - r - (view.w <= 800 ? 58 : 12)];
+  let { x, y } = p;
+  const off = !(p.depth > 0) || x < box[0] || x > box[2] || y < box[1] || y > box[3];
+  if (off) {
+    const cx = view.w / 2, cy = view.h / 2, d = Math.hypot(p.xc, p.yc) || 1, ux = p.xc / d, uy = -p.yc / d;
+    const kx = ux > 0 ? (box[2] - cx) / ux : ux < 0 ? (box[0] - cx) / ux : Infinity;
+    const ky = uy > 0 ? (box[3] - cy) / uy : uy < 0 ? (box[1] - cy) / uy : Infinity;
+    const k = Math.max(0, Math.min(kx, ky));
+    x = cx + ux * k; y = cy + uy * k;
+  }
+  const u = scale(g.delta, 1 / g.rng), fo = fwd(g.opp.quat), R = rotQ(g.dave.quat, [1, 0, 0]);
+  const dotp = (a, c) => a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+  let side = sub(R, scale(u, dotp(R, u)));
+  side = scale(side, 1 / (Math.hypot(...side) || 1));
+  return { x, y, r, off, rangeDeg: Math.min(360, g.rng * 3.28084 / 12000 * 360), aspectDeg: Math.atan2(dotp(fo, side), dotp(fo, u)) * DEG };
+}
+
+function drawLock(ctx, c, L) {
+  if (!c) return;
+  const TOP = -Math.PI / 2, end = TOP + c.rangeDeg / DEG, { x, y, r } = c;
+  ctx.strokeStyle = ink(); ctx.lineWidth = L.lw;
+  ctx.beginPath(); ctx.arc(x, y, r, TOP, end); ctx.stroke();
+  if (c.rangeDeg < 356) {
+    ctx.setLineDash([r * 0.175, r * 0.077]);
+    ctx.beginPath(); ctx.arc(x, y, r, end, TOP + 2 * Math.PI); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.beginPath(); ctx.moveTo(x + Math.cos(end) * r * 0.62, y + Math.sin(end) * r * 0.62); ctx.lineTo(x + Math.cos(end) * r, y + Math.sin(end) * r);
+  if (c.off) { const k = r * 0.32; ctx.moveTo(x - k, y - k); ctx.lineTo(x + k, y + k); ctx.moveTo(x + k, y - k); ctx.lineTo(x - k, y + k); }
+  ctx.stroke();
+  const a = TOP + c.aspectDeg / DEG, ca = Math.cos(a), sa = Math.sin(a), hi = r * 1.36, half = r * 0.23;
+  ctx.beginPath(); ctx.moveTo(x + ca * r, y + sa * r);
+  ctx.lineTo(x + ca * hi - sa * half, y + sa * hi + ca * half); ctx.lineTo(x + ca * hi + sa * half, y + sa * hi - ca * half);
+  ctx.closePath(); ctx.stroke();
+}
+
+function drawFunnel(ctx, g, view, vo, L) {
   // v4: dynamic EEGS — the real bullet stream (geometry.funnel: 15 TOF samples of
   // ownship history, wingspan-bracketed rails). Replaces the static envelope
   // circle that clipped off-screen. 8G pulls bend the rails into the turn plane.
@@ -187,8 +280,8 @@ function drawFunnel(ctx, g, view, vo) {
   };
   // v13 §2.1: uniform HUD-green rails; LOCK closes the chute with a flat bottom
   // cap, VERT frames the long funnel with two subtle scan bars.
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = g.gunOn ? 'rgba(160,235,110,0.90)' : 'rgba(120,215,100,0.72)';
+  ctx.lineWidth = L.lw;
+  ctx.strokeStyle = ink(g.gunOn ? 1 : 0.8);
   const last = { l: null, r: null };
   for (const key of ['l', 'r']) { // the two wingspan rails
     ctx.beginPath();
@@ -202,20 +295,18 @@ function drawFunnel(ctx, g, view, vo) {
     }
     ctx.stroke();
   }
-  if (g.radarLock && last.l && last.r) {
+  if (g.gunTrack && last.l && last.r) {
     ctx.beginPath(); // flat bottom cap — the closed locked chute
     ctx.moveTo(last.l.x, last.l.y); ctx.lineTo(last.r.x, last.r.y);
     ctx.stroke();
   } else if (!g.radarLock) {
-    // v14 §2.2: the two VERT scan bars ARE the ±5.5° acquisition strip — 3D
-    // body-axis rays (el −10°..+26°, clipped to the glass) so the bandit
-    // visibly crosses between them and snaps into LOCK (video_1.mp4).
+    // vertical-scan bars: body-axis lines at the azimuth measured in the game video
     {
       const q0 = g.dave.quat;
       const Rb = rotQ(q0, [1, 0, 0]), Ub = rotQ(q0, [0, 1, 0]), Fb = fwd(q0);
       const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-      ctx.strokeStyle = 'rgba(120,215,100,0.42)'; ctx.lineWidth = 1.2;
-      const sa = Math.sin(5.5 / DEG), ca = Math.cos(5.5 / DEG);
+      ctx.strokeStyle = ink(0.75); ctx.lineWidth = L.lw * 0.9;
+      const sa = Math.sin(4.4 / DEG), ca = Math.cos(4.4 / DEG);
       for (const sx of [-1, 1]) {
         ctx.beginPath();
         let started = false;
@@ -248,8 +339,8 @@ function drawFunnel(ctx, g, view, vo) {
       const perp = [-axv[1], axv[0]];
       const sub2 = (a, b) => [a.x - b.x, a.y - b.y];
       const dot2 = (a, b) => a[0] * b[0] + a[1] * b[1];
-      ctx.strokeStyle = 'rgba(155,232,112,0.92)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = ink();
+      ctx.lineWidth = L.lw;
       ctx.beginPath(); ctx.arc(cp2.x, cp2.y, 4, 0, 2 * Math.PI); ctx.stroke(); // o
       ctx.beginPath(); // wings
       for (const sg of [1, -1]) {
@@ -284,161 +375,16 @@ function drawFunnel(ctx, g, view, vo) {
   }
 }
 
-function docShift() {
-  // v4: right-side symbology shifts left of #docpanel when open (energy.js pattern)
-  if (typeof document === 'undefined') return 0;
-  const dp = document.getElementById('docpanel');
-  if (!dp || getComputedStyle(dp).display === 'none') return 0;
-  return dp.offsetWidth + 14;
-}
-
-function drawFpm(ctx, g, view, vo) {
-  // v4: flight path marker — velocity-vector direction at a far point (the
-  // vanishing point of g.vel), projected through the LOOK basis so it rides the
-  // scene when the user drags. -o- symbol.
-  const v = g.vel || [0, 0, 0];
-  const n = Math.hypot(...v);
-  if (!(n >= 1)) return;
-  const p = projectRel(viewBasis(g, vo), view, [v[0] / n * 1000, v[1] / n * 1000, v[2] / n * 1000]);
-  if (!(p.depth > 0)) return;
-  ctx.strokeStyle = '#3fb950';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, 2 * Math.PI); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(p.x - 6, p.y); ctx.lineTo(p.x - 14, p.y);
-  ctx.moveTo(p.x + 6, p.y); ctx.lineTo(p.x + 14, p.y);
-  ctx.moveTo(p.x, p.y - 6); ctx.lineTo(p.x, p.y - 11);
-  ctx.stroke();
-}
-
-function drawSpeedTape(ctx, g, view) {
-  // v4: airspeed on the LEFT (Western-fighter convention; was right — collided
-  // with #docpanel). Box + α/G readout below.
-  const { h } = view;
-  // v11 §1: IAS + Mach (telemetry is TAS; VFM's HUD shows IAS — screenshot-matched)
-  const ia = tasToIas(Math.hypot(...(g.vel || [0, 0, 0])), g.alt || 0);
-  const spd = ia.iasKt;
-  const x = 56;
-  ctx.strokeStyle = 'rgba(207,224,245,0.8)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(x, h * 0.2); ctx.lineTo(x, h * 0.8); ctx.stroke();
-  ctx.font = '10px system-ui, sans-serif';
-  ctx.fillStyle = '#cfe0f5';
-  ctx.textAlign = 'left';
-  const base = Math.round(spd / 10) * 10;
-  for (let d = -40; d <= 40; d += 10) {
-    const v = base + d;
-    if (v < 0) continue;
-    const y = h / 2 + (spd - v) * 2.2; // 2.2 px per kt
-    if (y < h * 0.2 || y > h * 0.8) continue;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 6, y); ctx.stroke();
-    ctx.fillText(String(v), x + 9, y + 3);
-  }
-  ctx.fillStyle = '#060a14';
-  ctx.fillRect(x + 8, h / 2 - 16, 40, 32);
-  ctx.strokeStyle = '#3fb950';
-  ctx.strokeRect(x + 8, h / 2 - 16, 40, 32);
-  ctx.fillStyle = '#3fb950';
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillText(spd.toFixed(0), x + 12, h / 2 - 2);
-  ctx.font = '9px system-ui, sans-serif';
-  ctx.fillText('KT', x + 12, h / 2 + 12);
-  // v11 §4.3: G/M/α block ABOVE the tape (x=14, y=h*0.2-22) — never collides
-  // with the tape tick numbers (turn rate not exposed by geometry: deviation).
-  ctx.fillStyle = '#cfe0f5';
-  ctx.font = '10px system-ui, sans-serif';
-  ctx.fillText(`G ${(g.gLoad || 1).toFixed(1)}  M ${ia.mach.toFixed(2)}`, 14, h * 0.2 - 22);
-  ctx.fillText(`α ${(g.alphaDeg || 0).toFixed(1)}°`, 14, h * 0.2 - 10);
-  // v13 §2.1: compact radar mode tag
-  ctx.fillStyle = g.radarLock ? 'rgba(155,232,112,0.9)' : 'rgba(120,215,100,0.55)';
-  ctx.fillText(g.radarLock ? 'LOCK' : 'VERT', 14, h * 0.2 + 2);
-}
-
-function drawAltTape(ctx, g, view) {
-  // v4: altitude tape (FT) on the RIGHT, shifted left of #docpanel when open.
-  const { w, h } = view;
-  const altFt = (g.alt || 0) * 3.28084;
-  const x = w - 44 - docShift();
-  ctx.strokeStyle = 'rgba(207,224,245,0.8)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(x, h * 0.2); ctx.lineTo(x, h * 0.8); ctx.stroke();
-  ctx.font = '10px system-ui, sans-serif';
-  ctx.fillStyle = '#cfe0f5';
-  ctx.textAlign = 'right';
-  const base = Math.round(altFt / 100) * 100;
-  for (let d = -400; d <= 400; d += 100) {
-    const v = base + d;
-    const y = h / 2 + (altFt - v) * 0.22; // 2.2 px per 100 ft
-    if (y < h * 0.2 || y > h * 0.8) continue;
-    ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x, y); ctx.stroke();
-    ctx.fillText(String(v), x - 9, y + 3);
-  }
-  ctx.fillStyle = '#060a14';
-  ctx.fillRect(x - 48, h / 2 - 16, 42, 32);
-  ctx.strokeStyle = '#3fb950';
-  ctx.strokeRect(x - 48, h / 2 - 16, 42, 32);
-  ctx.fillStyle = '#3fb950';
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillText(altFt.toFixed(0), x - 10, h / 2 - 2);
-  ctx.font = '9px system-ui, sans-serif';
-  ctx.fillText('FT', x - 10, h / 2 + 12);
-  ctx.textAlign = 'left';
-}
-
-function drawHdgTape(ctx, g, view) {
-  // v4: heading tape top-center; cardinals N/E/S/W at multiples of 90.
-  const { w } = view;
-  const cx = w / 2, y = 14, ppd = 2.6;
-  const half = Math.min(130, w * 0.30); // v9 §1.3: shrink on narrow screens
-  const hdg = g.hdg || 0;
-  ctx.strokeStyle = 'rgba(207,224,245,0.8)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(cx - half, y); ctx.lineTo(cx + half, y); ctx.stroke();
-  ctx.font = '9px system-ui, sans-serif';
-  ctx.fillStyle = '#cfe0f5';
-  ctx.textAlign = 'center';
-  const CARD = ['N', 'E', 'S', 'W'];
-  for (let hv = Math.ceil((hdg - 50) / 10) * 10; hv <= hdg + 50; hv += 10) {
-    const x = cx + (hv - hdg) * ppd;
-    const m = ((hv % 360) + 360) % 360;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + (m % 30 === 0 ? 6 : 3)); ctx.stroke();
-    if (m % 30 === 0) ctx.fillText(m % 90 === 0 ? CARD[m / 90] : String(m), x, y + 16);
-  }
-  ctx.fillStyle = '#060a14';
-  ctx.fillRect(cx - 20, y - 13, 40, 13);
-  ctx.strokeStyle = '#3fb950';
-  ctx.strokeRect(cx - 20, y - 13, 40, 13);
-  ctx.fillStyle = '#3fb950';
-  ctx.font = 'bold 10px system-ui, sans-serif';
-  ctx.fillText(String(Math.round(hdg) % 360).padStart(3, '0'), cx, y - 3);
-  ctx.textAlign = 'left';
-}
-
-function drawCue(ctx, cue, view) {
-  // v9 §2.3: single-line actionable cue only — null draws NOTHING (the noisy
-  // gray PULL: NO + disclaimer is gone; the gun funnel and +/o/- carry the rest).
-  if (!cue) return;
-  const { w } = view;
-  ctx.textAlign = 'center';
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  if (cue === 'GUN') {
-    ctx.fillStyle = '#3fb950';
-    ctx.fillText('IN GUN ENVELOPE', w / 2, 68);
-  } else {
-    ctx.fillStyle = '#d29922';
-    ctx.fillText('LEAD PULL AVAILABLE', w / 2, 68);
-  }
-  ctx.textAlign = 'left';
-}
-
 export function drawHud(ctx, st) {
-  const { g, view } = st;
+  const { g, view, vo } = st;
   if (!g || !g.dave) return; // no track data — cockpit already said so
-  drawLadder(ctx, g, view, st.vo); // v9 §1.2: nose-locked glass rides the look basis
-  drawFpm(ctx, g, view, st.vo); // v4
-  drawSpeedTape(ctx, g, view); // v4: left
-  drawAltTape(ctx, g, view);   // v4: right (docpanel-shifted)
-  drawHdgTape(ctx, g, view);   // v4: top-center
-  drawFunnel(ctx, g, view, st.vo);
-  drawCue(ctx, pullCue(g, st.cueOpts || {}), view); // v9 §2.3
+  const L = hudLayout(view);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const lock = lockCircle(g, view, vo, L);
+  drawLadder(ctx, g, view, vo, L, lock);
+  drawFunnel(ctx, g, view, vo, L);
+  drawNoseMarks(ctx, g, view, vo, L);
+  drawLock(ctx, lock, L);
+  drawReadouts(ctx, g, L, st.rounds ?? GUN_LOAD);
+  ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
 }

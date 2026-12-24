@@ -1,5 +1,5 @@
 === REGIME REVIEW: replay194.vrb ===
-Dave vs CDRM13-DFC | 396/426 kfs | t=93s
+Dave vs Bandit-A | 396/426 kfs | t=93s
 
 --- REGIME TIMELINE (flight changes annotated) ---
   [   0.0-   3.3s |  3.3s] DISENGAGE/TRANSIT

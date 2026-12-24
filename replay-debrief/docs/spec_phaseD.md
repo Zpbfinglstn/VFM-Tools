@@ -125,4 +125,4 @@ lessons-jump    : lessons open -> click row 2 -> __vfmJump lands t within ±0.6 
 phase: D
 name: Learning overlays — lessons review, energy cues, maneuver glossary
 total_phases: 4   (improvement pass A-D; final phase — C closed at 46e50d3)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

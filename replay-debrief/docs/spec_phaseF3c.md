@@ -98,4 +98,4 @@ tracer-projection    : __vfmTracers projects from self's gun (real projection, n
 phase: F3c
 name: Perspective selection + render re-centering (item 7)
 total_phases: F-pass = F1, F2, F3a, F3b, F3c, F4 (F3b closed f2cb3d4; F3a closed 6788add + aee6f19)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

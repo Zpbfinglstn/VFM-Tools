@@ -3,18 +3,19 @@
 // into the ctx it is handed. All geometry computed per-frame from keyframe rows
 // [t,x,y,z,vx,vy,vz,qx,qy,qz,qw]; engine/cache untouched. Envelope constants
 // pinned in GUN (basis: spec_phaseA.md — measured against the corpus).
-import { fwd, lerpKf, tasToIas } from './render.js';
+import { fwd, lerpKf, tasToIas, WORLD } from './render.js';
 // v4 note
-import { jetType, PLANFORMS, cockpitMesh } from './jetmodels.js';
+import { jetType, PLANFORMS, paintJet, tintOf } from './jetmodels.js';
 import { getPerspective, sideLabels, resolveBandit, isMulti, trackByKey, trackKfs, isTrackActive, labelFor } from './perspective.js';
+import { lockAt, radarView } from './radar.js';
+import { TH } from './game-numbers.js';
 // v9 §1.2: off-boresight rings opt-in (SETTINGS.offBoresightRings, default false);
 // settings.js is a pure leaf (no cycle).
 import { SETTINGS } from './settings.js';
 
 export const GUN = {
-  RANGE_M: 1220,         // v16: 4,000 ft — VFM's own range ring; 88% of the 247-replay
-                         // corpus's gun hits land inside it (Gemini audit). The old 900 m
-                         // clipped legitimate 3,000-4,000 ft tracking solutions.
+  RANGE_M: Math.round(TH.GUN_EFFECTIVE_FT * 0.3048),   // 5,000 ft: burst hit rate holds to
+                         // here and halves beyond (game-numbers.js), same limit as the coaching
   ASPECT_LIMIT_DEG: 45,  // da<45 = deflection-shootable (Dave's model band)
   LEAD_MAX_DEG: 18,      // v16: up from 15 — valid high-angle deflection shots reach ~18°
   BULLET_MS: 1030,       // v11: RELATIVE muzzle velocity — measured 1030 m/s across
@@ -114,6 +115,23 @@ function buildOwnshipFunnel(out, drs, dvel, dquat, dpos, t, halfW) {
   }
 }
 
+// What the game's dials and stacked numbers show besides the plain state.
+function flightRates(rows, t, D) {
+  const a = smoothAccel(rows, t), v = Math.max(1, Math.hypot(...D.vel));
+  const up = rotQ(D.quat, [0, 1, 0]), right = rotQ(D.quat, [1, 0, 0]);
+  const A = lerpKf(rows, Math.max(0, t - 0.25)), B = lerpKf(rows, t + 0.25);
+  const kt = s => tasToIas(Math.hypot(...s.vel), s.pos[1]).iasKt;
+  const rA = rotQ(A.quat, [1, 0, 0]), uA = rotQ(A.quat, [0, 1, 0]), rB = rotQ(B.quat, [1, 0, 0]);
+  return {
+    nz: dot([a[0], a[1] + 9.81, a[2]], up) / 9.81,                // load factor along the lift axis
+    turnDps: Math.hypot(...cross(D.vel, a)) / (v * v) * DEG,
+    iasRate: (kt(B) - kt(A)) / 0.5,                               // kt per second
+    climbMs: D.vel[1],
+    slipDeg: Math.asin(clamp(dot(D.vel, right) / v, -1, 1)) * DEG, // + = moving to the right
+    rollDps: Math.atan2(-dot(rB, uA), dot(rB, rA)) * DEG / 0.5,    // + = right wing going down
+  };
+}
+
 export function geometry(data, t) {
   const out = { dave: null, opp: null, rng: 0, da: 0, oa: 0, lead: 0, closure: 0,
                 aim: [0, 0, 0], gunOn: false, banditVisible: false, alphaDeg: 0,
@@ -145,67 +163,16 @@ export function geometry(data, t) {
         az = (vp[2] - vm[2]) / 0.2;
   out.gLoad = Math.hypot(ax, ay, az) / 9.81;
   out.gunDir = gunDir(dquat);
+  Object.assign(out, flightRates(drs, t, D0));
   // v16.5: multi-aircraft — bandit via ACM-first hostile selection below;
   // 1v1 keeps the stored pair (resolveBandit short-circuits).
-  let bkey, ors, locked = false;
-  if (isMulti(data)) {
-    // v16.5.2 §1 guardrail: BORESIGHT-FIRST acquisition, never nearest-3D-first —
-    // evaluate the lock envelope (BORE 17.5° / VERT ±5.5° el -10..+60, <=2,500 m +
-    // 1.5 s lookback hold inside 22°/2,800 m) against every ACTIVE hostile;
-    // smallest da wins, 4° ties break by nearest range, acquiring beats held.
-    const selfTr = trackByKey(data, per.self);
-    const cands = [];
-    for (const tr of (data.allTracks || [])) {
-      if (tr.key === per.self) continue;
-      if (selfTr && selfTr.team != null && tr.team != null
-          && String(tr.team) === String(selfTr.team)) continue; // friendlies never lock
-      const kfs = trackKfs(data, tr);
-      if (!kfs.length || !isTrackActive(data, tr, kfs, t)) continue;
-      cands.push({ tr, kfs });
-    }
-    const acmAt = (kfs, tt) => {
-      const D2 = lerpKf(drs, tt), O2 = lerpKf(kfs, tt);
-      const rel2 = sub(O2.pos, D2.pos);
-      const r2 = Math.hypot(...rel2);
-      if (r2 < 1) return { acq: false, r: 0, da: 180 };
-      const u2 = scale(rel2, 1 / r2);
-      const R2 = rotQ(D2.quat, [1, 0, 0]), U2 = rotQ(D2.quat, [0, 1, 0]), F2 = fwd(D2.quat);
-      const xc = dot(u2, R2), yc = dot(u2, U2), zc = dot(u2, F2);
-      const da2 = Math.acos(clamp(zc, -1, 1)) * DEG;
-      const azStrip = Math.asin(clamp(Math.abs(xc), 0, 1)) * DEG;
-      const elStrip = Math.atan2(yc, zc) * DEG;
-      const inVert = azStrip <= 5.5 && elStrip >= -10 && elStrip <= 60;
-      const inBore = da2 <= 17.5; // v16.1 §2: was 6.5
-      return { acq: r2 <= 2500 && (inVert || inBore), r: r2, da: da2 };
-    };
-    let best = null;
-    for (const cd of cands) {
-      const cur = acmAt(cd.kfs, t);
-      let acq = cur.acq;
-      if (!acq && cur.r <= 2800 && cur.da <= 22) { // edge-hold lookback (v16.1 §2)
-        for (const dt of [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]) {
-          if (t - dt < 0) break;
-          const prev = acmAt(cd.kfs, t - dt);
-          if (prev.r > 2800 || prev.da > 22) break;
-          if (prev.acq) { acq = true; break; }
-        }
-      }
-      if (!acq) continue; // outside the envelope — not a lock candidate
-      const cand = { tr: cd.tr, kfs: cd.kfs, da: cur.da, r: cur.r, now: cur.acq };
-      if (!best) best = cand;
-      else if (cand.now !== best.now ? cand.now                    // acquiring beats held
-               : Math.abs(cand.da - best.da) <= 4 ? cand.r < best.r // 4° tie-break: nearest
-               : cand.da < best.da) best = cand;                    // else smallest boresight
-    }
-    if (best) { bkey = best.tr.key; ors = validRows(best.kfs); locked = true; }
-    else {
-      bkey = resolveBandit(data, t); // may be null: all hostiles dead
-      ors = bkey ? validRows(kf[bkey]) : [];
-    }
-  } else {
-    bkey = resolveBandit(data, t); // 1v1: fixed pair partner
-    ors = validRows(kf[bkey]);
-  }
+  // Radar lock: replayed over the whole track (radar.js), so it is the same however you
+  // scrub to this moment. In a lobby the locked jet is the bandit; without a lock the
+  // nearest living hostile is.
+  const lock = lockAt(data, per.self, t);
+  const locked = !!lock;
+  const bkey = lock ? lock.key : resolveBandit(data, t);   // null: every hostile is down
+  const ors = bkey ? validRows(kf[bkey]) : [];
   out.banditKey = bkey;
   if (!ors.length) {
     // v16.5.2: no bandit (multi: all hostiles down; 1v1: missing partner track) —
@@ -239,38 +206,11 @@ export function geometry(data, t) {
   const u = scale(delta, 1 / rng);
   out.da = Math.acos(clamp(dot(fwd(dquat), u), -1, 1)) * DEG;
   out.oa = Math.acos(clamp(dot(fwd(oquat), scale(u, -1)), -1, 1)) * DEG;
-  // v13 §1.1 / v14 §2: radar-lock state — 1v1 pair ACM block below; multi uses the
-  // ACM-first selection above (v16.5.2 §F.2: lock survives in furballs).
-  if (!isMulti(data)) {
-    // VERT = ±5.5° azimuth off the lift plane, −10°..+60° elevation; BORE = 17.5°
-    // nose cone; acquisition ≤2,500 m. Edge-hold: 1.5 s lookback inside 22°/2,800 m.
-    const acmAt = (tt) => {
-      const D2 = lerpKf(drs, tt), O2 = lerpKf(ors, tt);
-      const rel2 = sub(O2.pos, D2.pos);
-      const r2 = Math.hypot(...rel2);
-      if (r2 < 1) return { acq: false, r: 0, da: 180 };
-      const u2 = scale(rel2, 1 / r2);
-      const R2 = rotQ(D2.quat, [1, 0, 0]), U2 = rotQ(D2.quat, [0, 1, 0]), F2 = fwd(D2.quat);
-      const xc = dot(u2, R2), yc = dot(u2, U2), zc = dot(u2, F2);
-      const da2 = Math.acos(clamp(zc, -1, 1)) * DEG;
-      const azStrip = Math.asin(clamp(Math.abs(xc), 0, 1)) * DEG;
-      const elStrip = Math.atan2(yc, zc) * DEG;
-      const inVert = azStrip <= 5.5 && elStrip >= -10 && elStrip <= 60;
-      const inBore = da2 <= 17.5; // v16.1 §2: was 6.5
-      return { acq: r2 <= 2500 && (inVert || inBore), r: r2, da: da2 };
-    };
-    const curAcm = acmAt(t);
-    locked = curAcm.acq;
-    if (!locked && curAcm.r <= 2800 && curAcm.da <= 22) { // v16.1 §2: cone 18->22
-      for (const dt of [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]) {
-        if (t - dt < 0) break;
-        const prev = acmAt(t - dt);
-        if (prev.r > 2800 || prev.da > 22) break; // v16.1 §2: was 18
-        if (prev.acq) { locked = true; break; }
-      }
-    }
-  }
-  out.radarLock = locked; // v16.5.2 §F.2: lock state survives in multiplayer
+  out.radarLock = locked;
+  // The lock now holds far off the nose; the target-referenced gun chute only makes sense
+  // while the target is near the glass and within gun reach.
+  const rv = radarView(D0, O);
+  out.gunTrack = locked && rng <= 2800 && (rv.off <= 22 || rv.vert);
   // v4: LCOS ballistic intercept — 3 fixed-point TOF iterations accounting for
   // ownship velocity, gravity drop, and bandit acceleration (the old rng/Vm lead
   // omitted all three and drifted at range).
@@ -319,7 +259,7 @@ export function geometry(data, t) {
   // target-referenced o sat 50-130px off the rails whenever dv-ov was large).
   out.eegsCues = null;
   let lockGeo = null;
-  if (out.radarLock) {
+  if (out.gunTrack) {
     const aO = smoothAccel(ors, t);
     const aLift = sub(aO, Gv);
     const aLiftMag = Math.hypot(...aLift);
@@ -365,7 +305,7 @@ export function geometry(data, t) {
     }
     out.eegsCues.axisRef = add(dpos, scale(dirDown, rMag));
   }
-  if (out.radarLock && out.eegsCues && lockGeo) {
+  if (out.gunTrack && out.eegsCues && lockGeo) {
     // v15 §1.3: TARGET-REFERENCED locked chute — from the +1.8° gun cross,
     // linear-in-tau geodesic through o at exactly tau = tc (distTau = rMag there,
     // wingspan matches the target 1:1). tauMax ~0.90 nominal, scaled compact at
@@ -537,8 +477,8 @@ function drawWorldHorizon(ctx, g, view, b) {
     ctx.fill();
     return poly;
   };
-  fillSide(1, '#081326', '#18355c');   // sky: deep twilight -> horizon blue
-  const groundPoly = fillSide(-1, '#191510', '#2b2318'); // ground: dark earth
+  fillSide(1, WORLD.skyTop, WORLD.skyLow);
+  const groundPoly = fillSide(-1, WORLD.groundNear, WORLD.groundFar);
   // --- 3D ground grid: camera-space clip z>=25, ground-half-plane clip, quad fade
   if (groundPoly && groundPoly.length >= 3) {
     ctx.save();
@@ -563,7 +503,7 @@ function drawWorldHorizon(ctx, g, view, b) {
       const fade = Math.pow(Math.max(0, 1 - Math.hypot(...mid) / 14000), 2); // v11: quad fade
       if (fade < 0.02) return;
       const q0 = toScreen(c0), q1 = toScreen(c1);
-      ctx.strokeStyle = `rgba(145,165,195,${((major ? 0.26 : 0.16) * fade).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${WORLD.grid},${((major ? 0.42 : 0.22) * fade).toFixed(3)})`;
       ctx.beginPath(); ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y); ctx.stroke();
     };
     const gx = Math.round(eye[0] / 1000) * 1000, gz = Math.round(eye[2] / 1000) * 1000;
@@ -621,102 +561,38 @@ function drawClippedSeg(ctx, p0, p1, eye, view, b) {
   ctx.lineTo(view.w / 2 + f * x1 / z1, view.h / 2 - f * y1 / z1);
 }
 
-function drawCockpitJetMesh(ctx, pos, quat, model, span, eye, view, b, strokeCol, noseCol) {
-  const rel = sub(pos, eye);
-  const rng = Math.hypot(...rel);
-  if (rng < 2) return;
-  const f = focalPx(view);
-  let sc = 1.0;
-  const pxAt1 = (span || 10) * f / Math.max(rng, 1);
-  if (pxAt1 < 22) sc = Math.min(12, 22 * Math.max(rng, 1) / ((span || 10) * f));
-  ctx.strokeStyle = strokeCol;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  for (const poly of cockpitMesh(model || 'generic')) {
-    let prev = null;
-    for (const v of poly) {
-      const wv = add(pos, rotQ(quat, scale(v, sc)));
-      if (prev) drawClippedSeg(ctx, prev, wv, eye, view, b);
-      prev = wv;
-    }
-  }
-  ctx.stroke();
-  // Orientation ticks (clipped cleanly to z >= 1.5)
-  const tickScale = Math.max(1, sc * 0.5);
-  ctx.strokeStyle = noseCol; ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  drawClippedSeg(ctx, pos, add(pos, scale(fwd(quat), 18 * tickScale)), eye, view, b);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(88,200,255,0.45)'; ctx.lineWidth = 1.1;
-  ctx.beginPath();
-  drawClippedSeg(ctx, pos, add(pos, scale(rotQ(quat, [0, 1, 0]), 12 * tickScale)), eye, view, b);
-  ctx.stroke();
+const MIN_JET_PX = 15;   // a far jet is drawn at least this long
+
+function drawCockpitJet(ctx, pos, quat, model, eye, view, b, friendly) {
+  const lens = { focal: focalPx(view), cx: view.w / 2, cy: view.h / 2 };
+  return paintJet(ctx, { model: model || 'generic', pos, quat, tint: tintOf(friendly), lens, minPx: MIN_JET_PX,
+    toCam: p => { const r = sub(p, eye); return [dot(r, b.R), dot(r, b.U), dot(r, b.F)]; } });
 }
 
-function drawBandit(ctx, g, view, b) {
-  const rel = sub(g.opp.pos, g.dave.pos);
-  const p = projectRel(b, view, rel);
-  const { w, h } = view;
-  const rng = Math.hypot(...rel);
-  if (p.depth > 0 && p.x > -60 && p.x < w + 60 && p.y > -60 && p.y < h + 60) {
-    // v16.5.2 §F.1: near-plane-clipped wireframe + orientation ticks (shared helper —
-    // close passes no longer blow up vertices at z -> 0+).
-    drawCockpitJetMesh(ctx, g.opp.pos, g.opp.quat, g.banditModel || 'generic',
-                       g.banditSpan || 10, g.dave.pos, view, b,
-                       'rgba(255,102,102,0.9)', 'rgba(255,80,60,0.9)');
-    const inGun = rng <= GUN.RANGE_M;
-    if (g.radarLock) {
-      // v13 §2.3: LOCK symbology — dashed HUD-green target circle (r=16px) +
-      // solid unwinding range arc (360deg at 4,400ft -> 0deg at 0ft); the red
-      // wireframe stays cleanly visible inside (video_1.mp4 00:04.0-00:06.5)
-      ctx.strokeStyle = 'rgba(155,232,112,0.9)';
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.arc(p.x, p.y, 16, 0, 2 * Math.PI); ctx.stroke();
-      ctx.setLineDash([]);
-      const arcSpan = 2 * Math.PI * Math.min(1, rng / 1341); // 4,400ft = 1,341m
-      if (arcSpan > 0.02) {
-        ctx.strokeStyle = 'rgba(155,232,112,0.9)'; ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 19, -Math.PI / 2, -Math.PI / 2 + arcSpan);
-        ctx.stroke();
-      }
-    } else {
-      ctx.strokeStyle = inGun ? 'rgba(255,102,102,0.30)' : 'rgba(255,102,102,0.85)';
-      ctx.lineWidth = 1;
-      const bs = 15; // v14 §1.1: restored — v13 dropped it while the bracket loop still uses it (unlocked on-screen frames crashed the whole HUD)
-      ctx.beginPath();
-      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        ctx.moveTo(p.x + sx * bs, p.y + sy * bs - sy * 6);
-        ctx.lineTo(p.x + sx * bs, p.y + sy * bs);
-        ctx.lineTo(p.x + sx * bs - sx * 6, p.y + sy * bs);
-      }
-      ctx.stroke();
-    }
-    ctx.fillStyle = inGun ? 'rgba(255,102,102,0.45)' : '#ff6666';
-    ctx.font = '10px system-ui, sans-serif';
-    ctx.fillText(`${(rng * 3.28084).toFixed(0)} ft · AA ${(180 - g.oa).toFixed(0)}°`,
-                 p.x + 19, p.y + 3); // v13: clears the lock circle (r16+3)
-    return;
-  }
-  // behind/off-screen: edge arrow at the camera-frame bearing
-  const ang = Math.atan2(-p.yc, p.xc);
-  const m = 26;
-  const ex = w / 2 + Math.cos(ang) * (w / 2 - m);
-  const ey = h / 2 + Math.sin(ang) * (h / 2 - m);
+function edgeArrow(ctx, view, p, size, color) {   // small pointer to a jet outside the view
+  const ang = Math.atan2(-p.yc, p.xc), m = 18;
   ctx.save();
-  ctx.translate(ex, ey);
+  ctx.translate(view.w / 2 + Math.cos(ang) * (view.w / 2 - m), view.h / 2 + Math.sin(ang) * (view.h / 2 - m));
   ctx.rotate(ang);
-  ctx.fillStyle = '#ff6666';
+  ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(10, 0); ctx.lineTo(-6, -7); ctx.lineTo(-6, 7);
+  ctx.moveTo(size, 0); ctx.lineTo(-size * 0.6, -size * 0.6); ctx.lineTo(-size * 0.6, size * 0.6);
   ctx.closePath(); ctx.fill();
   ctx.restore();
 }
 
+function drawBandit(ctx, g, view, b) {
+  // Only the aircraft itself: the lock circle is HUD symbology (hud.js), and there is no
+  // box or bracket when he is not locked. Off screen and unlocked, a small edge pointer.
+  const p = projectRel(b, view, sub(g.opp.pos, g.dave.pos));
+  drawCockpitJet(ctx, g.opp.pos, g.opp.quat, g.banditModel, g.dave.pos, view, b, false);
+  const seen = p.depth > 0 && p.x > 0 && p.x < view.w && p.y > 0 && p.y < view.h;
+  if (!seen && !g.radarLock) edgeArrow(ctx, view, p, 8, '#ff6666');
+}
+
 function drawPipper(ctx, g, view, vo) {
   // v4: viewBasis (was camBasis — the pipper drifted off-target when looking
-  // around). LCOS: ring + crosshair ticks + radial range bar (full ring = 4000 ft,
+  // around). LCOS: ring + crosshair ticks + radial range bar (full ring = gun range,
   // unwinds toward 0) + center dot.
   const p = projectRel(viewBasis(g, vo), view, sub(g.aim, g.dave.pos));
   if (!(p.depth > 0)) return; // pipper only meaningful ahead of the nose
@@ -731,7 +607,7 @@ function drawPipper(ctx, g, view, vo) {
   ctx.moveTo(p.x, p.y - 13); ctx.lineTo(p.x, p.y - 5);
   ctx.moveTo(p.x, p.y + 5); ctx.lineTo(p.x, p.y + 13);
   ctx.stroke();
-  const frac = Math.min(1, (g.rng * 3.28084) / 4000); // range bar around the ring
+  const frac = Math.min(1, g.rng / GUN.RANGE_M); // range bar around the ring
   if (frac > 0.01) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, 12, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * frac);
@@ -743,38 +619,31 @@ function drawPipper(ctx, g, view, vo) {
   ctx.fill();
 }
 
-function drawCueAndReadouts(ctx, g, view, badge, hitFx) {
-  const { w, h } = view;
-  if (badge) { // v9 §1.3: badge moved BOTTOM-LEFT — top-left collided with the
-    // heading tape (y 14..30) on narrow screens; sits above the RNG readout now.
-    ctx.font = 'bold 12px system-ui, sans-serif'; ctx.fillStyle = '#58a6ff';
-    ctx.fillText(badge, 14, h - 58);
-    ctx.font = '13px system-ui, sans-serif'; ctx.fillStyle = '#cfe0f5';
-  }
-  ctx.textAlign = 'center'; // GUN cue: text constant, color carries the state
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillStyle = g.gunOn ? '#3fb950' : '#6e7681';
-  ctx.fillText('GUN', w / 2, 46); // v5: clear of the heading tape (y 14..30)
-  if (hitFx && hitFx.until > 0 && typeof performance !== 'undefined'
-      && performance.now() < hitFx.until) { // v9 §1.3: HIT pill beside GUN
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillStyle = hitFx.taken ? '#f85149' : '#3fb950';
-    ctx.fillText(hitFx.taken ? 'HIT TAKEN' : 'HIT \u2713', w / 2 + 44, 46);
-  }
-  ctx.textAlign = 'left';
-  ctx.font = '13px system-ui, sans-serif';
-  ctx.fillStyle = '#cfe0f5';
-  // v16.5.3: no bandit -> no ghost RNG/CLS/ATA/AA lines (ownship-only geometry
-  // leaves rng/da/oa at 0 — "RNG 0 FT CLS +0 KT (closing)" was the ghost readout).
+// Debrief strip: everything here is ours, not the game's, so it stays out of the HUD
+// symbology as one small block in the bottom-left corner.
+function drawDebriefStrip(ctx, g, view, badge, hitFx, cue) {
+  const lines = [[badge, '#8fc1ff']];
   if (g.opp) {
-    const cls = (g.closure >= 0 ? '+' : '') + (g.closure * 1.94384).toFixed(0);
-    ctx.fillText(`RNG ${(g.rng * 3.28084).toFixed(0)} FT   CLS ${cls} KT` +
-                 (g.closure >= 0 ? ' (closing)' : ''), 14, h - 40);
-    ctx.fillText(`ATA ${g.da.toFixed(0)}°   AA ${(180 - g.oa).toFixed(0)}°`, 14, h - 22); // v4: honest labels
+    lines.push([`Range ${Math.round(g.rng * 3.28084).toLocaleString('en-US')} ft   Closure ${g.closure >= 0 ? '+' : ''}${(g.closure * 1.94384).toFixed(0)} kt`, '#d5e2f2']);
+    lines.push([`Nose off ${g.da.toFixed(0)}°   Aspect ${(180 - g.oa).toFixed(0)}°`, '#d5e2f2']);
   }
+  const hit = hitFx && hitFx.until > 0 && typeof performance !== 'undefined' && performance.now() < hitFx.until;
+  if (hit) lines.push([hitFx.taken ? 'HIT TAKEN' : 'HIT', hitFx.taken ? '#ff7b72' : '#7ee787']);
+  else if (g.gunOn) lines.push(['In gun envelope', '#7ee787']);
+  else if (cue === 'LEAD') lines.push(['Lead pull available', '#e3b341']);
+  // a short view (phone on its side, or with the sheet open) has room for one line under the gun counter
+  if (view.h < 420 && g.opp) lines.splice(0, lines.length, [`${lines[1][0]}   ${lines[2][0]}`, lines[3] ? lines[3][1] : '#d5e2f2']);
+  const lh = 16;
+  let y = view.h - 14 - (lines.length - 1) * lh;   // the view buttons sit at the top right
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  const w = Math.max(...lines.map(l => (ctx.measureText(l[0]) || {}).width || 0));
+  ctx.fillStyle = 'rgba(8,14,26,0.55)';
+  ctx.fillRect(6, y - 13, w + 14, lines.length * lh + 6);
+  for (const [txt, col] of lines) { ctx.fillStyle = col; ctx.fillText(txt, 13, y); y += lh; }
 }
 
-export function drawCockpit(ctx, data, t, view, vo, hitFx) {
+export function drawCockpit(ctx, data, t, view, vo, hitFx, cue) {   // cue: hud.js pullCue(), or null
   const g = geometry(data, t);
   if (typeof window !== 'undefined') { // documented debug hook (harness asserts)
     window.__vfmCockpit = { gunOn: g.gunOn, rng: g.rng, da: g.da, oa: g.oa, radarLock: g.radarLock,
@@ -831,9 +700,9 @@ export function drawCockpit(ctx, data, t, view, vo, hitFx) {
   // hostile — and NONE when every hostile is down (labelFor(null) === '').
   const bkBadge = g.banditKey != null ? g.banditKey : null;
   const bLbl = bkBadge != null ? labelFor(data, bkBadge) : 'NONE';
-  drawCueAndReadouts(ctx, g, view,
+  drawDebriefStrip(ctx, g, view,
     `COCKPIT: ${sl0.selfLabel}${air0(per0.self)}  \u00b7  BANDIT: ${bLbl}${air0(bkBadge)}`,
-    hitFx);
+    hitFx, cue);
 }
 
 // ---- v16.5: multi-aircraft cockpit contacts + missile threat (addendum/spec §4) ----
@@ -902,13 +771,10 @@ function drawContacts(ctx, data, t, g, view, b) {
   rows.sort((a, b2) => b2.d - a.d); // far-to-near
   let n = 0;
   for (const r of rows) {
-    const col = r.friendly ? 'rgba(88,166,255,0.9)' : 'rgba(255,102,102,0.9)';
+    const col = r.friendly ? '#6db3ff' : '#ff7b74';
     if (r.p.depth > 0 && r.p.x > -40 && r.p.x < view.w + 40
         && r.p.y > -40 && r.p.y < view.h + 40) {
-      const model = jt[r.tr.key] || 'generic';
-      const span = (PLANFORMS[model] || PLANFORMS.generic).span;
-      drawCockpitJetMesh(ctx, r.st.pos, r.st.quat, model, span, eye, view, b, col,
-                         r.friendly ? 'rgba(88,200,255,0.55)' : 'rgba(255,80,60,0.9)');
+      drawCockpitJet(ctx, r.st.pos, r.st.quat, jt[r.tr.key], eye, view, b, r.friendly);
       ctx.fillStyle = col;
       ctx.font = '9px system-ui, sans-serif';
       // v16.5.3: distance in FEET — the HUD unit (drawBandit/RNG/MISSILE all
@@ -916,34 +782,9 @@ function drawContacts(ctx, data, t, g, view, b) {
       const dFt = r.d * 3.28084;
       const distTag = dFt >= 1000 ? `${(dFt / 1000).toFixed(1)}k ft` : `${Math.round(dFt)} ft`;
       ctx.fillText(`${r.tr.label != null ? String(r.tr.label) : ''} · ${distTag}`, r.p.x + 11, r.p.y + 3);
-      // small chevron (friendly) / tick (hostile) above distant contacts — the
-      // wireframe alone is unreadable when the projected span is a few px
-      const spanPx = span * focalPx(view) / Math.max(r.d, 1);
-      if (spanPx < 28) {
-        ctx.strokeStyle = col; ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        if (r.friendly) {
-          ctx.moveTo(r.p.x - 5, r.p.y - 9); ctx.lineTo(r.p.x, r.p.y - 14);
-          ctx.lineTo(r.p.x + 5, r.p.y - 9);
-        } else {
-          ctx.moveTo(r.p.x, r.p.y - 8); ctx.lineTo(r.p.x, r.p.y - 16);
-        }
-        ctx.stroke();
-      }
       n++;
     } else { // edge arrow at the camera-frame bearing
-      const ang = Math.atan2(-r.p.yc, r.p.xc);
-      const m = 22;
-      const ex = view.w / 2 + Math.cos(ang) * (view.w / 2 - m);
-      const ey = view.h / 2 + Math.sin(ang) * (view.h / 2 - m);
-      ctx.save();
-      ctx.translate(ex, ey);
-      ctx.rotate(ang);
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.moveTo(8, 0); ctx.lineTo(-5, -5); ctx.lineTo(-5, 5);
-      ctx.closePath(); ctx.fill();
-      ctx.restore();
+      edgeArrow(ctx, view, r.p, 6, col);
       n++;
     }
   }
@@ -960,7 +801,7 @@ function drawMissileWarning(ctx, view, th) {
   ctx.fillStyle = grad; ctx.fillRect(0, 0, view.w, view.h);
   ctx.fillStyle = '#f85149'; ctx.font = 'bold 15px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`\u26a0 MISSILE INBOUND${th.shooter ? ' — ' + th.shooter : ''}` +
+  ctx.fillText(`MISSILE INBOUND${th.shooter && !SETTINGS.anonymizeNames ? ' — ' + th.shooter : ''}` +
                ` (${(th.dist * 3.28084).toFixed(0)} ft, TTM ${th.ttm.toFixed(1)}s)`,
                view.w / 2, 86);
   ctx.textAlign = 'left';

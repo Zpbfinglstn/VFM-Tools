@@ -7,19 +7,19 @@ import { copyFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { corpusTest, loadCache, REPLAYS as VRBS } from './paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VRBS = '/workspace/Replays';
-const CACHE = join(HERE, '..', 'cache', 'replays');
 const dir = mkdtempSync(join(tmpdir(), 'vrb-'));
 const mod = join(dir, 'vrbparse.mjs');
-copyFileSync(join(HERE, '..', 'static', 'vrbparse.js'), mod);
+copyFileSync(join(HERE, '..', 'src', 'vrbparse.js'), mod);
+copyFileSync(join(HERE, '..', 'src', 'game-numbers.js'), join(dir, 'game-numbers.js'));   // vrbparse dep
 const { parseVrb, mergeVri, pickTracks, nearestAt } = await import(mod);
 
-const cache194 = JSON.parse(readFileSync(join(CACHE, 'replay194.json'), 'utf8'));
+const cache194 = loadCache('replay194');
 const vrb194 = () => readFileSync(join(VRBS, 'replay194.vrb'));
 
-test('replay194 parity: kf counts + first/last positions vs cache', () => {
+corpusTest('replay194 parity: kf counts + first/last positions vs cache', () => {
   const p = parseVrb(vrb194());
   const byLabel = {};
   for (const t of p.tracks) byLabel[t.meta ? t.meta[1] : String(t.eid)] = t;
@@ -37,13 +37,13 @@ test('replay194 parity: kf counts + first/last positions vs cache', () => {
   }
 });
 
-test('replay194 parity: bullet count + 100% byte consumption', () => {
+corpusTest('replay194 parity: bullet count + 100% byte consumption', () => {
   const p = parseVrb(vrb194());
   assert.equal(p.events.filter(e => e.tidx === 3).length, cache194.bullets.length); // 139
   assert.equal(p.bytesConsumed, p.byteTotal);
 });
 
-test('quat integrity: all |q| ≈ 1 (the int32-carry fix proof)', () => {
+corpusTest('quat integrity: all |q| ≈ 1 (the int32-carry fix proof)', () => {
   const p = parseVrb(vrb194());
   for (const t of p.tracks) for (const kf of t.kfs) {
     const n = Math.hypot(kf[7], kf[8], kf[9], kf[10]);
@@ -51,7 +51,7 @@ test('quat integrity: all |q| ≈ 1 (the int32-carry fix proof)', () => {
   }
 });
 
-test('replay157 gate: multi-aircraft (.vri 8 players) -> not 1v1', () => {
+corpusTest('replay157 gate: multi-aircraft (.vri 8 players) -> not 1v1', () => {
   const p = parseVrb(readFileSync(join(VRBS, 'replay157.vrb')));
   // 17 motion tracks: 6 meta (players) + 11 meta-less etype=2 (non-player entities);
   // the authoritative player count is the .vri (8), per the ledger.
@@ -64,19 +64,19 @@ test('replay157 gate: multi-aircraft (.vri 8 players) -> not 1v1', () => {
   assert.equal(mergeVri(p, null).isOneVOne, false);
 });
 
-test('bad input: garbage + truncated -> Error, no silent garbage', () => {
+corpusTest('bad input: garbage + truncated -> Error, no silent garbage', () => {
   assert.throws(() => parseVrb(new Uint8Array([1, 2, 3]).buffer), Error);
   const good = vrb194();
   assert.throws(() => parseVrb(good.subarray(0, good.length >> 1)), Error);
 });
 
-test('track attribution mirrors engine rules (regime.py:126-166)', () => {
+corpusTest('track attribution mirrors engine rules (regime.py:126-166)', () => {
   const [d194, o194] = pickTracks(parseVrb(vrb194()).tracks);
   assert.equal(d194.meta[1], 'Dave');
-  assert.equal(o194.meta[1], 'CDRM13-DFC');
+  assert.equal(o194.meta[1], JSON.parse(readFileSync(join(VRBS, 'replay194.vri'), 'utf8')).players.map(p => p.name).find(n => n !== 'Dave'));
   const p157 = parseVrb(readFileSync(join(VRBS, 'replay157.vrb')));
   const [d157, o157] = pickTracks(p157.tracks);
-  assert.equal(String(d157.meta[1]), 'Dave'); // hermes finding: NOT labeled[0] (f-15destroyer)
+  assert.equal(String(d157.meta[1]), 'Dave'); // hermes finding: NOT labeled[0] (another player)
   assert.equal(o157.meta, null);              // meta-less track -> label = str(eid)
   assert.equal(String(o157.eid), '15');       // engine cache: opponent '15' (10 kfs)
   assert.ok(nearestAt(d157.kfs, 100) >= 0 && nearestAt(o157.kfs, 100) >= 0);

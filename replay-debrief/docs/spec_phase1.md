@@ -71,7 +71,7 @@ nothing about the corpus/CLI; `export.py` knows nothing about parsing.
              "deaths_ledger": [...], "kills_ledger": [...], "nonlethal": [...],
              "total_deaths": 2, "total_kills": 2, "counts_balanced": true},
   "timeline": {
-    "header": {"dave_label": "Dave", "opp_label": "CDRM13-DFC",
+    "header": {"dave_label": "Dave", "opp_label": "Bandit-A",
                "dave_kfs": 396, "opp_kfs": 396, "end_t": 131.0},
     "segments": [{"start": 12.3, "end": 45.6, "regime": "2-CIRCLE (separate centres)",
                   "stats": {"spd_ms": 380, "spd_kt": 739, "alt": 3050, "rng": 900,
@@ -81,10 +81,10 @@ nothing about the corpus/CLI; `export.py` knows nothing about parsing.
                      "cause": "range opened 800m; ...", "verdict": "..."}]
   },
   "tracks": {"dave": {"eid": 0, "label": "Dave", "n_kfs": 396},
-             "opponent": {"eid": 1, "label": "CDRM13-DFC", "n_kfs": 396}},
+             "opponent": {"eid": 1, "label": "Bandit-A", "n_kfs": 396}},
   "keyframes": {"dave": [[t, x, y, z, vx, vy, vz, qx, qy, qz, qw], ...],
                 "opponent": [[...], ...]},
-  "bullets": [{"t": 80.5, "pos": [x, y, z], "vel": [x, y, z], "shooter": "CDRM13-DFC"}]
+  "bullets": [{"t": 80.5, "pos": [x, y, z], "vel": [x, y, z], "shooter": "Bandit-A"}]
 }
 ```
 Rounding (size control; measured 37 MB corpus total — judge Issue 4 correction): t→2dp, pos/vel→1dp, quat→3dp.
@@ -172,9 +172,9 @@ def main(argv=None) -> int:
   - Acceptance: `.venv/bin/python -c "import lz4"` works; `git status` shows only intended new files.
 
 - **Step 2:** `ui/debrief_json.py` — timeline parser + builders
-  - Files to create: `ui/debrief_json.py`, `ui/tests/fixtures/sample_timeline.txt` (generate once from live `regime.run('/workspace/Replays/replay194.vrb')`, check in verbatim)
+  - Files to create: `ui/debrief_json.py`, `ui/tests/fixtures/sample_timeline.txt` (generate once from live `regime.run('Replays/replay194.vrb')`, check in verbatim)
   - What to implement: `FormatDriftError`, `parse_timeline`, `sanitize_ledger`, `extract_tracks`, `build` per contracts above.
-  - Acceptance: `parse_timeline(fixture)` yields 1 header + segments with every line consumed; a mutated fixture line (e.g. insert `      junk`) raises `FormatDriftError`; `build(replay194.vrb)` returns schema-1 dict with `ledger.total_deaths == 2`, `counts_balanced True`, confirmed kill CDRM13-DFC→Dave @ ≈80.8s.
+  - Acceptance: `parse_timeline(fixture)` yields 1 header + segments with every line consumed; a mutated fixture line (e.g. insert `      junk`) raises `FormatDriftError`; `build(replay194.vrb)` returns schema-1 dict with `ledger.total_deaths == 2`, `counts_balanced True`, confirmed kill Bandit-A→Dave @ ≈80.8s.
 
 - **Step 3:** `ui/export.py` — validation, atomic export, index, CLI
   - Files to create: `ui/export.py`
@@ -197,10 +197,10 @@ def main(argv=None) -> int:
 - **Error handling:** `FormatDriftError` fails the replay loudly (never cached); per-replay errors isolated to `errors.json` and never abort the batch; atomic writes (`tmp` + `os.replace`) make the cache crash-safe; validation runs before write, not after.
 - **Resumability (judge requirement):** skip-if-exists keyed on `<name>.json` + `schema==1`; a batch killed at replay 180 resumes at 181 with zero rework; `--force` for intentional re-export.
 - **Testing strategy:** fixture-driven parser tests (fast, no engine); one slow integration test on replay194; export lifecycle tests (ok/skip/force/validate/index); corpus acceptance = harness exit 0 + hermes's baseline edge cases. UI phases 2-6 read cache only — no test in this phase may invoke the engine except via `build()`/`export_one()` on ≤2 replays.
-- **Label note:** Dave's `.vri` name is `"Dave"`; harness passes `dave_name='dave'` (regime.run lowercases labels, regime.py:130). `"CDRM13"` is his in-game handle; replay194's opponent is `"CDRM13-DFC"` — no special-casing.
+- **Label note:** Dave's `.vri` name is `"Dave"`; harness passes `dave_name='dave'` (regime.run lowercases labels, regime.py:130). replay194's opponent is `"Bandit-A"` — no special-casing.
 
 ## Phase Metadata
 phase: 1
 name: Data layer — JSON cache export
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

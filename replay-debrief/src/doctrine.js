@@ -1,19 +1,18 @@
-// Doctrine overlay (Phase 5): renders the phase-1 cache VERBATIM — segment
-// regime/posture/stats/annotations and the last transition's cause+verdict —
-// into a fixed right panel, plus regime color bands + annotation ticks on the
-// scrub strip. Zero doctrine logic of its own (@hermes mandate: every string
-// exactly as cached). ESM edge app<->doctrine is deliberate and safe: no
-// eval-time cross-calls; `state` is used inside update/draw/handler calls.
-// v12 §2.1: render re-centers #scene when the mobile split-screen Coach opens
-import { state, render } from './app.js';
+// Coach tab (live meter, findings for the current phase, live numbers) and the timeline
+// artwork (phase bands, finding marks, gunfire). Every coaching string comes from the engine
+// and coach.js; nothing is worded here. The app<->doctrine import cycle is safe: only
+// functions cross it, and only from handlers.
+import { state } from './state.js';
+import { render } from './app.js';
 import { GLOSSARY } from './help.js';
 import { regimePlain, goalFor, cards, telemetryRows, transitionProse, closureAt, liveState, advantageMeter, outcomeAt, KT, FT } from './coach.js';
-import { getPerspective, sideLabels, rawSideLabels, isMulti } from './perspective.js';
+import { FINDINGS } from './findings.js';
+import { getPerspective, rawSideLabels, labelFor, isMulti } from './perspective.js';
+import { SETTINGS } from './settings.js';
+import { ROUNDS_PER_EVENT } from './game-numbers.js';
+import { h, clock, typing, layerOpen, mountSide, sideShows, toggleSide, setSideStatus, isSheet } from './ui.js';
 
-const $ = id => document.getElementById(id);
-
-// EXACT-match map of all 10 corpus regime labels (phase-6: prefix matching removed —
-// '1-CIRCLE (inside)' must NOT bind to shared-centre orange); gray only on engine drift.
+// EXACT-match map of the regime labels; gray only on engine drift.
 const REGIME_COLORS = {
   // v7 §2.3: OBFM/DBFM/oblique get distinct colors
   'OFFENSIVE PURSUIT': '#39c5cf', 'DEFENSIVE BREAK': '#da3633', 'OBLIQUE / TRANSITION': '#79c0ff',
@@ -27,33 +26,31 @@ const REGIME_COLORS = {
 };
 const REGIME_GRAY = '#6e7681';
 export function colorFor(label) { return REGIME_COLORS[label] || REGIME_GRAY; }
-const POSTURE_COLORS = [['VICTORY', '#3fb950'], ['ROUND WON', '#3fb950'],
-                        ['DEFEAT', '#f85149'], ['ROUND LOST', '#f85149'],
-                        ['OFFENSE', '#3fb950'], ['DEFENSE', '#f85149'],
-                        ['MUTUAL', '#d29922'], ['NEUTRAL', '#8b949e']];
+// timeline labels: the full name when it fits, else the short one, else nothing
+const REGIME_SHORT = {
+  'OFFENSIVE PURSUIT': 'Offence', 'DEFENSIVE BREAK': 'Defence', 'OBLIQUE / TRANSITION': 'Transition', 'DISENGAGE/TRANSIT': 'Transit',
+  'HEAD-ON': 'Merge', '2-CIRCLE (rate)': 'Two-circle', '1-CIRCLE (radius)': 'One-circle', 'GUN TRACKING': 'Guns',
+  'VERTICAL / ZOOM': 'Vertical', 'MANEUVERING': 'Manoeuvre', 'FLAT SCISSORS': 'Scissors', 'ROLLING SCISSORS': 'Rolling',
+};
+const POSTURE_COLORS = [['VICTORY', 'var(--good)'], ['ROUND WON', 'var(--good)'], ['DEFEAT', 'var(--bad)'], ['ROUND LOST', 'var(--bad)'],
+  ['OFFENSE', 'var(--good)'], ['DEFENSE', 'var(--bad)'], ['MUTUAL', 'var(--warn)'], ['NEUTRAL', 'var(--text2)']];
+const SEV_WORD = { error: 'Mistake', warning: 'Warning', note: 'Note', tip: 'Note', ok: 'Done well' };
+const MARK_COLOR = { error: '#f85149', warning: '#e3b341', note: '#8b949e', tip: '#8b949e', ok: '#3fb950' };
 
-let panel = null, docBtn = null, visible = true;
+let panel = null, mode = '', ui = {};
 
 function postureColor(posture) {
   const up = String(posture || '').toUpperCase();
   for (const [key, color] of POSTURE_COLORS) if (up.startsWith(key)) return color;
-  return REGIME_GRAY;
+  return 'var(--text2)';
 }
-
-function el(tag, cls, text, color) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined && text !== null) e.textContent = String(text); // verbatim
-  if (color) e.style.color = color;
-  return e;
-}
+const isLobby = data => isMulti(data) || data._oneVOne === false;
+const setText = (node, s) => { if (node.textContent !== s) node.textContent = s; };
 
 const G981 = 9.81;
 const esOf = (alt, spdMs) => alt + spdMs * spdMs / (2 * G981);
 function coachCtx(seg, live) {
   const st = seg.stats || {};
-  const ann = (seg.annotations || []).join(' ');
-  const jetM = ann.match(/below your (.+?)'s sustained peak \(~(\d+)kt\)/);
   const per = getPerspective();
   const kf = (state.data && state.data.keyframes) || {};
   const cl = closureAt(kf[per.self], kf[per.bandit], state.t);
@@ -67,55 +64,41 @@ function coachCtx(seg, live) {
     spdKt: st.spd_kt, rngFt: Math.round((st.rng || 0) * FT), altFt: Math.round((st.alt || 0) * FT),
     ata: Math.round(st.da || 0), aa: Math.round(180 - (st.oa || 0)),
     esFt, esAltFt, esSpdKt,
-    jet: jetM ? jetM[1] : null,
-    peakKt: st.peak_ms != null ? Math.round(st.peak_ms / KT) : (jetM ? parseFloat(jetM[2]) : null),
+    peakKt: st.peak_ms != null ? Math.round(st.peak_ms / KT) : null,
     closureKt: cl == null ? null : cl / KT,
     turn: st.turn || 0, oturn: st.oturn || 0,
     live: live || null, // v8 §3.3: telemetryRows renders LIVE values when present
   };
 }
-function gridPanel(ctx) {
-  const row = document.createElement('div');
-  row.className = 'doc-stats';
-  const tips = { 'Range': GLOSSARY.RNG, 'Turn Rate (You / Bandit)': GLOSSARY.TURN,
-                 'Your Nose Off Bandit (ATA)': GLOSSARY.ATA, 'Bandit Aspect (AA)': GLOSSARY.AA,
-                 // v8 §3.3 live grid labels carry the same glossary tooltips
-                 'Distance': GLOSSARY.RNG, 'Turn Rate': GLOSSARY.TURN,
-                 'Nose / Aspect': GLOSSARY.ATA };
-  for (const [label, value, hint, parts] of telemetryRows(ctx)) {
-    const line = document.createElement('div'); line.className = 'doc-gridrow';
-    const l = document.createElement('span'); l.className = 'doc-gridlabel'; l.textContent = label;
-    const v = document.createElement('span'); v.className = 'doc-gridvalue';
-    if (Array.isArray(parts) && parts.length) {
-      // v16.5.1: color-coded parts — self blue, bandit red, deltas green/red
-      for (const [col, txt] of parts) {
-        const sp = document.createElement('span');
-        if (col) sp.style.color = col;
-        sp.textContent = txt;
-        v.appendChild(sp);
-      }
-    } else {
-      v.textContent = value;
-    }
-    if (tips[label]) v.title = tips[label];   // glossary tooltips (CDP help-overlay hook)
-    line.appendChild(l); line.appendChild(v);
-    if (hint) { const h = document.createElement('span'); h.className = 'doc-gridhint'; h.textContent = hint; line.appendChild(h); }
-    row.appendChild(line);
+
+const TIPS = { 'Range': GLOSSARY.RNG, 'Turn Rate (You / Bandit)': GLOSSARY.TURN, 'Your Nose Off Bandit (ATA)': GLOSSARY.ATA,
+  'Bandit Aspect (AA)': GLOSSARY.AA, 'Distance': GLOSSARY.RNG, 'Turn Rate': GLOSSARY.TURN, 'Nose / Aspect': GLOSSARY.ATA };
+// Rows stay in place and only their text changes, so tooltips and selections survive the 5 Hz refresh.
+function fillStats(rows) {
+  const old = ui.rows || [];
+  if (old.length !== rows.length || rows.some((r, i) => old[i].label !== r[0])) {
+    ui.rows = rows.map(([label]) => {
+      const value = h('span', { class: 'doc-gridvalue', title: TIPS[label] }), hint = h('span', { class: 'doc-gridhint' });
+      return { label, value, hint, node: h('div', { class: 'doc-gridrow' }, h('span', { class: 'doc-gridlabel', text: label }), value, hint) };
+    });
+    ui.stats.replaceChildren(...ui.rows.map(r => r.node));
   }
-  return row;
+  rows.forEach(([, value, hint, parts], i) => {
+    const r = ui.rows[i], list = Array.isArray(parts) && parts.length ? parts : [['', value]];   // parts: [[colour, text]]
+    if (r.value.childElementCount !== list.length) r.value.replaceChildren(...list.map(() => h('span')));
+    list.forEach(([col, txt], k) => { const s = r.value.children[k]; s.style.color = col || ''; setText(s, txt); });
+    setText(r.hint, hint || '');
+    r.hint.hidden = !hint;
+  });
 }
 
-// v5 perf: the panel rebuilds ~40 DOM nodes — at 60fps that was DOM thrash. Key on
-// (replay, segment, transition, data identity); unchanged keys refresh at 4Hz max
-// (live telemetry grid keeps ticking, cheaply). Key change rebuilds immediately.
-let lastPanelKey = '', lastPanelAt = 0;
 // v9 §3.2: dwell/hysteresis — a status must persist >= 1.0 s before the banner
 // switches, UNLESS a higher-urgency priority appears (immediate) or the user
 // scrubbed > 1.5 s (immediate — they're exploring, not watching live).
 let lastAdv = null; // { ctxKey, priority, status, t, pending, pendingSince, shown }
 function dwellAdv(adv) {
   if (!adv) { lastAdv = null; return null; }
-  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const now = performance.now();
   // v16.4.3 (Gemini §1): key on replay+perspective — a View-as flip while paused
   // used to freeze the previous pilot's banner; refresh lastAdv.t on steady/pending
   // returns so continuous playback never trips the scrub reset (hysteresis drift).
@@ -156,409 +139,234 @@ export function segIndexAt(segs, t) {
   return best;
 }
 
+// Names shown in lobby tables follow the "hide callsigns" option, like the scene labels.
+function shownName(data, name) {
+  if (!SETTINGS.anonymizeNames) return name;
+  const tr = (data.allTracks || []).find(t => String(t.label).trim().toLowerCase() === String(name).trim().toLowerCase());
+  return tr ? labelFor(data, tr.key) : 'Pilot';
+}
 
 // ---- v16.5 (Gemini spec §5): lobby scoreboard + kill feed -------------------
-// Multi-aircraft replays carry no 1v1 doctrine; the Coach panel and the Lessons
-// overlay both render these instead. Kill-feed rows jump to killT - 3 s.
+// Multi-aircraft replays carry no 1v1 doctrine; Coach and Lessons both render these.
 export function buildLobbyBoard(data, selfLabel) {
-  const led = (data && data.ledger) || {};
-  const players = led.players || {};
-  const rows = Object.entries(players).map(([name, p]) => ({
-    name, kills: (p && p.kills) || 0, deaths: (p && p.deaths) || 0,
-    team: (p && p.team) || '—', vehicle: (p && p.vehicle) || '—' }));
-  rows.sort((a, b) => b.kills - a.kills || a.name.localeCompare(b.name));
-  const box = document.createElement('div');
-  box.className = 'doc-lobby';
-  box.appendChild(el('div', 'doc-lobby-h', `LOBBY SCOREBOARD — ${rows.length} pilots`));
-  const tbl = document.createElement('table');
-  tbl.className = 'doc-score';
-  const hr = document.createElement('tr');
-  for (const h of ['Pilot', 'Team', 'Jet', 'K', 'D']) {
-    const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
-  }
-  tbl.appendChild(hr);
+  const players = ((data && data.ledger) || {}).players || {};
+  const list = Array.isArray(players) ? players.map(p => [p.name, p]) : Object.entries(players);
+  const jet = v => ({ 0: 'T-15', 1: 'T-16', 2: 'T-18' }[v] || (v == null ? '—' : String(v)));
+  const rows = list.map(([name, p]) => ({ name, kills: (p && p.kills) || 0, deaths: (p && p.deaths) || 0,
+    team: p && p.team != null ? ({ 0: 'Alpha', 1: 'Bravo' }[p.team] || String(p.team)) : '—', vehicle: jet(p && p.vehicle) }));
+  rows.sort((a, b) => b.kills - a.kills || String(a.name).localeCompare(String(b.name)));
   const selfL = String(selfLabel || '').trim().toLowerCase();
-  for (const r of rows) {
-    const tr = document.createElement('tr');
-    if (String(r.name).trim().toLowerCase() === selfL) tr.className = 'doc-score-self';
-    for (const v of [r.name, r.team, r.vehicle, r.kills, r.deaths]) {
-      const td = document.createElement('td'); td.textContent = String(v); tr.appendChild(td);
-    }
-    tbl.appendChild(tr);
-  }
-  box.appendChild(tbl);
-  return box;
+  return h('section', { class: 'doc-lobby' }, h('h3', { text: `Scoreboard, ${rows.length} pilots` }),
+    h('table', { class: 'doc-score' }, h('tr', null, ...['Pilot', 'Team', 'Jet', 'Kills', 'Deaths'].map(x => h('th', { text: x }))),
+      ...rows.map(r => h('tr', { class: String(r.name).trim().toLowerCase() === selfL ? 'doc-score-self' : null },
+        ...[shownName(data, r.name), r.team, r.vehicle, r.kills, r.deaths].map(v => h('td', { text: String(v) }))))));
 }
 
 export function buildKillFeed(data, selfLabel, onJump) {
   const gks = (((data || {}).ledger || {}).gun_kills || []).slice().sort((a, b) => a.t - b.t);
-  const box = document.createElement('div');
-  box.className = 'doc-lobby';
-  box.appendChild(el('div', 'doc-lobby-h', `KILL FEED — ${gks.length} (click: jump, −3s)`));
-  const selfL = String(selfLabel || '').trim().toLowerCase();
-  for (const gk of gks) {
-    const row = document.createElement('div');
-    row.className = 'doc-kill';
-    const killer = String(gk.killer == null ? '?' : gk.killer);
-    const victim = String(gk.victim == null ? '?' : gk.victim);
-    const selfKill = killer.trim().toLowerCase() === selfL;
-    const selfVictim = victim.trim().toLowerCase() === selfL;
-    row.style.color = selfKill ? '#d4a72c' : (selfVictim ? '#f85149' : '#cfe0f5');
-    row.textContent = `[${gk.t.toFixed(1)}s] ${killer} \u2192 ${victim}` +
-      (gk.method ? ` (${gk.method})` : '');
-    row.addEventListener('click', () => { if (onJump) onJump(gk.t); });
-    box.appendChild(row);
-  }
-  if (!gks.length) box.appendChild(el('div', 'doc-card-none', 'No gun kills recorded.'));
-  return box;
+  const selfL = String(selfLabel || '').trim().toLowerCase(), is = n => String(n == null ? '' : n).trim().toLowerCase() === selfL;
+  const who = n => (n == null ? 'Unknown' : shownName(data, String(n)));
+  return h('section', { class: 'doc-lobby' }, h('h3', { text: `Kills, ${gks.length}` }),
+    ...gks.map(gk => h('button', { type: 'button', class: 'doc-kill' + (is(gk.killer) ? ' mine' : is(gk.victim) ? ' lost' : ''),
+      title: 'Jump to 3 seconds before', onclick: () => { if (onJump) onJump(gk.t); } },
+      h('span', { class: 'when', text: clock(gk.t) }), h('span', { text: `${who(gk.killer)} shot down ${who(gk.victim)}${gk.method ? ` (${gk.method})` : ''}` }))),
+    gks.length ? null : h('p', { class: 'muted', text: 'No gun kills recorded.' }));
 }
 
+// One finding, the same in Coach and Lessons: what happened, why, next time, source.
+export function findingCard(c, { t = null, onJump, drill, note } = {}) {
+  const line = (cls, label, text) => (text ? h('p', { class: cls }, label ? h('b', { text: label + ' ' }) : null, text) : null);
+  return h('article', { class: `doc-card sev-${c.sev}` },
+    h('div', { class: 'card-top' }, h('span', { class: 'tag', text: note || SEV_WORD[c.sev] || 'Note' }),
+      t != null && onJump ? h('button', { type: 'button', class: 'jump', title: 'Watch from 3 seconds before', onclick: ev => { ev.stopPropagation(); onJump(t); }, text: 'Watch ' + clock(t) }) : null),
+    h('h4', { class: 'doc-card-h', text: c.headline }),
+    line('doc-card-why', '', c.what || c.why),
+    line('doc-card-reason', 'Why it matters', c.reason),
+    line('doc-card-try', 'Next time', c.try),
+    line('doc-card-try', 'Drill', drill),
+    line('doc-card-ref', 'Source', c.ref));
+}
+export const jumpTo = t => { // 3 s of pre-roll: watch the set-up, not just the moment
+  const to = Math.max(0, t - 3);
+  if (window.__vfmJump) window.__vfmJump(to); else { state.t = to; render(); }
+};
+
+// ---- Coach tab -----------------------------------------------------------------------
+function skeleton(next) { // rebuilt only when the kind of replay changes
+  if (mode === next) return;
+  mode = next; ui = {}; lastKey = '';
+  if (next !== 'duel') return;
+  const bar = h('div', { class: 'doc-adv-bar' }, ui.fill = h('div', { class: 'doc-adv-fill' }), h('div', { class: 'doc-adv-tick' }));
+  panel.replaceChildren(
+    ui.head = h('header', { class: 'doc-head' }, ui.phaseNo = h('span', { class: 'eyebrow' }), ui.phase = h('h3')),
+    h('section', { class: 'doc-adv' }, h('div', { class: 'eyebrow', text: 'Who\u2019s winning? Live' }),
+      ui.status = h('div', { class: 'doc-adv-status' }), bar,
+      h('div', { class: 'doc-adv-lab' }, h('span', { text: 'Bandit' }), h('span', { text: 'You' })),
+      ui.why = h('div', { class: 'doc-adv-why' })),
+    ui.posture = h('div', { class: 'doc-posture' }),
+    ui.cards = h('div', { class: 'doc-cards' }),
+    h('section', null, ui.goalH = h('h3', { class: 'doc-goal-h' }), ui.goal = h('p', { class: 'doc-goal-g' }), ui.guns = h('p', { class: 'doc-gunbadge' })),
+    h('section', null, h('h3', { text: 'Live numbers' }), ui.stats = h('div', { class: 'doc-stats' })),
+    ui.tr = h('section', { class: 'doc-tr' }));
+}
+
+const OUTCOME = o => (o.draw // v17: the game's log recorded a draw — draw wording only, no win/loss
+  ? { priority: 0, score: 0, status: o.isFinal ? 'DRAW — MATCH ENDED ALL SQUARE' : 'ROUND DRAWN',
+      reason: `The match log records a draw at ${clock(o.killT)}.`,
+      posture: o.isFinal ? 'DRAW — no winner; fight over' : 'DRAW — all square; resetting' }
+  : o.won // v16.4.5: priority-0 outcome bypasses the ladder — zero dwell lag
+  ? { priority: 0, score: 1, status: o.isFinal ? (o.method === 'Crash' ? 'VICTORY — BANDIT CRASHED' : 'VICTORY — BANDIT SPLASHED') : 'ROUND WON — BANDIT SPLASHED',
+      reason: `${o.method === 'Crash' ? 'Bandit hit the ground' : 'Gun kill'} at ${clock(o.killT)}.`,
+      posture: o.isFinal ? 'VICTORY \u2014 bandit down; fight over' : 'ROUND WON \u2014 bandit down; resetting' }
+  : { priority: 0, score: -1, status: o.isFinal ? (o.method === 'Crash' ? 'DEFEAT — HIT THE DECK' : 'DEFEAT — SHOT DOWN') : 'ROUND LOST — SHOT DOWN',
+      reason: `${o.method === 'Crash' ? 'You hit the ground' : 'Shot down by the bandit'} at ${clock(o.killT)}.`,
+      posture: o.isFinal ? 'DEFEAT \u2014 aircraft lost; fight over' : 'ROUND LOST \u2014 aircraft lost; resetting' });
+// v16.4 §1 (Gemini): LIVE posture from playhead angles — the segment average froze NEUTRAL
+// through whole attacks. Falls back to the cached posture only when no live state exists.
+const livePosture = (live, seg) => (!live ? seg.posture || '(no posture)'
+  : live.ataDeg < 40 && live.banditAtaDeg >= 45 ? 'OFFENSE \u2014 nose on bandit; press the attack'
+  : live.banditAtaDeg < 40 && live.ataDeg >= 45 ? 'DEFENSE \u2014 he has the solution on you; break / jink out of his plane'
+  : live.ataDeg < 40 && live.banditAtaDeg < 40 ? 'MUTUAL \u2014 both tracking; first valid solution wins'
+  : 'NEUTRAL \u2014 neither tracking; work angles or energy');
+
+function showMeter(adv) {
+  const col = adv.score >= 0.18 ? 'var(--good)' : adv.score <= -0.18 ? 'var(--bad)' : 'var(--warn)';   // one threshold for text and bar
+  const w = Math.round(Math.abs(adv.score) * 50);
+  setText(ui.status, adv.status); ui.status.style.color = col;
+  ui.fill.style.width = w + '%'; ui.fill.style.background = col;
+  ui.fill.style.left = (adv.score >= 0 ? 50 : 50 - w) + '%';   // rightward = you, leftward = bandit
+  setText(ui.why, adv.reason);
+  setSideStatus(adv.status, col);
+}
+
+// Per-phase content; refreshed when the phase, seat, outcome or passed transition changes.
+function showPhase(segs, i, outcome, tr) {
+  const seg = segs[i], t = id => { const f = (seg.findings || []).find(x => x.id === id); return f ? f.t : null; };
+  ui.head.dataset.i = i + 1; ui.head.dataset.start = seg.start;
+  setText(ui.phaseNo, `Phase ${i + 1} of ${segs.length}, ${clock(seg.start)} to ${clock(seg.end)}` + (outcome ? (outcome.isFinal ? '. FIGHT OVER' : '. ROUND OVER') : ''));
+  setText(ui.phase, `${regimePlain(seg.regime)}${seg.plane && seg.plane !== 'Horizontal' ? ', ' + String(seg.plane).toLowerCase() : ''}`);
+  const cs = cards(seg.annotations);               // at most two findings per segment
+  ui.cards.replaceChildren(...(cs.length ? cs.map(c => findingCard(c, { t: t(c.id), onJump: jumpTo }))
+    : [h('p', { class: 'muted', text: 'No active findings this segment.' })]));
+  const shots = (seg.selfShots || 0) + (seg.oppShots || 0) > 0;
+  setText(ui.guns, shots ? `Guns in this phase. You: ${(seg.selfShots || 0) * ROUNDS_PER_EVENT} fired, ${seg.hitsLanded || 0} landed. Bandit: ${(seg.oppShots || 0) * ROUNDS_PER_EVENT} fired, ${seg.hitsTaken || 0} hit you.` : '');
+  ui.guns.hidden = !shots;
+  ui.tr.replaceChildren(...(tr ? [h('h3', { text: 'Last change' }), h('p', { text: `${regimePlain(tr.from)} to ${regimePlain(tr.to)} at ${clock(tr.t)}` }),
+    tr.cause ? h('p', { class: 'doc-cause', text: transitionProse(tr.cause) }) : null, tr.verdict ? h('p', { class: 'doc-verdict', text: tr.verdict }) : null].filter(Boolean) : []));
+}
+
+let lastKey = '', lastAt = 0;
 export function updatePanel() {
-  if (!panel || !visible || !state.data) return;
-  const outcome = outcomeAt(state.data, state.t);   // v16.4.5: post-kill outcome state
-  {
-    const segs0 = state.data.timeline.segments || [];
-    const i0 = segIndexAt(segs0, state.t);   // v16.4.2: gap-safe throttle key
-    const trs0 = (state.data.timeline.transitions || []).filter(tr => tr.t <= state.t);
-    // v8 §1.2: perspective.self in the key — a View-as flip rebuilds the panel at once
-    // (was: Coach/Lessons stuck on the previous pilot until the segment changed).
-    const key = `${state.replayName}|${i0}|${trs0.length ? trs0[trs0.length - 1].t : -1}|${getPerspective().self}|${outcome ? (outcome.won ? 'W' : 'L') : ''}`;
-    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    if (key === lastPanelKey && now - lastPanelAt < 200) return; // v8: ~5 Hz live telemetry
-    lastPanelKey = key; lastPanelAt = now;
-  }
-  panel.textContent = '';
-  // v16.5: multi-aircraft lobby — scoreboard + kill feed replace the 1v1 doctrine
-  if (isMulti(state.data) || state.data._oneVOne === false) {
-    const raw = rawSideLabels(state.data, state.t);
-    const head = el('div', 'doc-head', 'MULTI-AIRCRAFT LOBBY \u2014 no 1v1 doctrine');
-    const xBtn = document.createElement('button');
-    xBtn.className = 'doc-x'; xBtn.textContent = '\u00d7';
-    xBtn.setAttribute('aria-label', 'close coach panel');
-    xBtn.addEventListener('click', togglePanel);
-    head.appendChild(xBtn);
-    panel.appendChild(head);
-    panel.appendChild(buildLobbyBoard(state.data, raw.selfLabel));
-    panel.appendChild(buildKillFeed(state.data, raw.selfLabel,
-      t => { state.t = Math.max(0, t - 3); render(); }));
+  if (!panel || !state.data || !(sideShows('coach') || isSheet())) return;
+  const data = state.data, segs = data.timeline.segments || [], self = getPerspective().self;
+  if (isLobby(data)) {
+    const key = `${state.replayName}|${self}|${SETTINGS.anonymizeNames}`;
+    if (mode === 'lobby' && lastKey === key) return;
+    skeleton('lobby'); lastKey = key;
+    const raw = rawSideLabels(data, state.t);
+    setSideStatus('Multi-aircraft replay', '');
+    panel.replaceChildren(h('header', { class: 'doc-head' }, h('span', { class: 'eyebrow', text: 'Multi-aircraft replay' }),
+      h('h3', { text: 'Scoreboard and kills' })), h('p', { class: 'muted', text: '1v1 coaching is off here. Playback, cockpit view and the kill list all work.' }),
+      buildLobbyBoard(data, raw.selfLabel), buildKillFeed(data, raw.selfLabel, jumpTo));
     return;
   }
-  const segs = state.data.timeline.segments || [];
-  if (!segs.length) { // E1: raw-.vrb upload carries no engine timeline — doctrine suppressed
-    panel.appendChild(el('div', 'doc-head',
-      'doctrine unavailable — this upload has no engine annotations; import a processed debrief (.json) for the full panel'));
+  if (!segs.length) { // E1: no engine timeline (for example a very short recording)
+    skeleton('none');
+    setSideStatus('No analysis', '');
+    panel.replaceChildren(h('p', { class: 'muted', text: 'This replay is too short or has no track for one of the jets, so there is nothing to coach.' }));
     return;
   }
+  const fresh = mode !== 'duel';
+  skeleton('duel');
   const i = segIndexAt(segs, state.t);   // v16.4.2: nearest segment — never the final kill seg
-  const seg = segs[i];
-  const live = liveState(state.data, state.t, seg);   // v8 §3: playhead telemetry
-  const ctx = coachCtx(seg, live);
-  const head = el('div', 'doc-head',
-    `segment ${i + 1}/${segs.length}  [${seg.start.toFixed(1)}-${seg.end.toFixed(1)}s]  ` +
-    `${regimePlain(seg.regime)}${seg.plane && seg.plane !== 'Horizontal' ? ' \u00b7 ' + seg.plane : ''}` +
-    (outcome ? ` \u00b7 ${outcome.isFinal ? 'FIGHT OVER' : 'ROUND OVER'}` : ''));
-  const xBtn = document.createElement('button'); // v6 §1: explicit × (drawer can swallow toggles)
-  xBtn.className = 'doc-x'; xBtn.textContent = '\u00d7';
-  xBtn.setAttribute('aria-label', 'close coach panel');
-  xBtn.addEventListener('click', togglePanel);
-  head.appendChild(xBtn);
-  // v12 §2.1: ▾/▴ compact toggle (mobile-only via CSS) — collapses Coach to the
-  // ~76px live WHO'S WINNING? bar when you want maximum sky
-  const colBtn = document.createElement('button');
-  colBtn.className = 'doc-collapse';
-  colBtn.textContent = '\u25be';
-  colBtn.setAttribute('aria-label', 'collapse coach panel');
-  colBtn.addEventListener('click', () => {
-    panel.classList.toggle('doc-compact');
-    colBtn.textContent = panel.classList.contains('doc-compact') ? '\u25b4' : '\u25be';
-    requestAnimationFrame(() => render());
-  });
-  head.insertBefore(colBtn, xBtn);
-  panel.appendChild(head);
-  // v16.4 §1 (Gemini): LIVE posture from playhead angles — the segment average froze
-  // NEUTRAL through 255's whole mid-shot press (t=21-28s) and 257's kill segment.
-  // Falls back to the cached segment posture only when no live state exists.
-  const outcomePosture = outcome
-    ? (outcome.won ? (outcome.isFinal ? 'VICTORY \u2014 bandit down; fight over' : 'ROUND WON \u2014 bandit down; resetting')
-       : (outcome.isFinal ? 'DEFEAT \u2014 aircraft lost; fight over' : 'ROUND LOST \u2014 aircraft lost; resetting'))
-    : null;
-  const livePosture = outcomePosture || (live
-    ? (live.ataDeg < 40 && live.banditAtaDeg >= 45 ? 'OFFENSE \u2014 nose on bandit; press the attack'
-      : live.banditAtaDeg < 40 && live.ataDeg >= 45 ? 'DEFENSE \u2014 he has the solution on you; break / jink out of his plane'
-      : live.ataDeg < 40 && live.banditAtaDeg < 40 ? 'MUTUAL \u2014 both tracking; first valid solution wins'
-      : 'NEUTRAL \u2014 neither tracking; work angles or energy')
-    : (seg.posture || '(no posture)'));
-  panel.appendChild(el('div', 'doc-posture', livePosture, postureColor(livePosture)));
-  // v9 §3.2: priority-ladder advantage meter — dwell/hysteresis, ONE threshold
-  // (±0.18) for text + bar color, center-out tug-of-war bar.
-  // v16.4.5: priority-0 outcome bypasses the ladder — 0 < any priority, zero dwell lag.
-  const advRaw = outcome
-    ? (outcome.won
-        ? { priority: 0, severity: 'ok', score: 1.0,
-            status: outcome.isFinal ? (outcome.method === 'Crash' ? 'VICTORY — BANDIT CRASHED' : 'VICTORY — BANDIT SPLASHED') : 'ROUND WON — BANDIT SPLASHED',
-            reason: `${outcome.method === 'Crash' ? 'Bandit impacted terrain' : 'Lethal gun kill'} at ${outcome.killT.toFixed(1)}s.` }
-        : { priority: 0, severity: 'error', score: -1.0,
-            status: outcome.isFinal ? (outcome.method === 'Crash' ? 'DEFEAT — HIT THE DECK' : 'DEFEAT — SHOT DOWN') : 'ROUND LOST — SHOT DOWN',
-            reason: `${outcome.method === 'Crash' ? 'Terrain impact' : 'Shot down by bandit'} at ${outcome.killT.toFixed(1)}s.` })
-    : advantageMeter(seg, live);
-  const adv = dwellAdv(advRaw);
-  if (adv) {
-    const col = adv.score >= 0.18 ? '#3fb950' : adv.score <= -0.18 ? '#f85149' : '#d29922';
-    const box = el('div', 'doc-adv');
-    box.appendChild(el('div', 'doc-adv-h', 'WHO\u2019S WINNING? \u00b7 LIVE'));
-    box.appendChild(el('div', 'doc-adv-status', adv.status, col));
-    const bar = document.createElement('div'); bar.className = 'doc-adv-bar';
-    const tick = document.createElement('div'); tick.className = 'doc-adv-tick';
-    bar.appendChild(tick);
-    const labL = document.createElement('div'); labL.className = 'doc-adv-lab';
-    labL.style.left = '2px'; labL.textContent = 'BANDIT';
-    const labR = document.createElement('div'); labR.className = 'doc-adv-lab';
-    labR.style.right = '2px'; labR.textContent = 'YOU';
-    bar.appendChild(labL); bar.appendChild(labR);
-    const fill = document.createElement('div'); fill.className = 'doc-adv-fill';
-    const wPct = Math.round(Math.abs(adv.score) * 50);
-    fill.style.width = wPct + '%';
-    fill.style.background = col; // bar color === text color, same threshold
-    if (adv.score >= 0) fill.style.left = '50%';           // rightward from center
-    else { fill.style.left = (50 - wPct) + '%'; }          // leftward from center
-    bar.appendChild(fill); box.appendChild(bar);
-    box.appendChild(el('div', 'doc-adv-why', adv.reason));
-    panel.appendChild(box);
-  }
-  if ((seg.selfShots || 0) + (seg.oppShots || 0) > 0)   // v6 §2: gun bursts as badges
-    panel.appendChild(el('div', 'doc-gunbadge',
-      `\u{1F52b} you: ${seg.selfShots || 0} fired · ${seg.hitsLanded || 0} landed` +
-      `  |  bandit: ${seg.oppShots || 0} fired · ${seg.hitsTaken || 0} on you`));
-  const goal = goalFor(seg.regime, livePosture);   // v16.4: goal suffix tracks the LIVE posture banner
-  panel.appendChild(el('div', 'doc-goal-h', goal.h));
-  panel.appendChild(el('div', 'doc-goal-g', goal.g));
-  const cs = cards(seg.annotations, ctx);          // top 2-3 non-redundant coaching cards
-  if (cs.length) for (const c of cs) {
-    const card = el('div', `doc-card sev-${c.sev}`);
-    card.appendChild(el('div', 'doc-card-h', c.headline));
-    card.appendChild(el('div', 'doc-card-why', c.why));
-    card.appendChild(el('div', 'doc-card-try', c.try));
-    card.appendChild(el('div', 'doc-card-ref', c.ref));
-    panel.appendChild(card);
-  } else panel.appendChild(el('div', 'doc-card-none', 'No active findings this segment.'));
-  if (seg.stats) panel.appendChild(gridPanel(ctx));
-  const trs = (state.data.timeline.transitions || []).filter(tr => tr.t <= state.t);
-  const tr = trs.length ? trs[trs.length - 1] : null;
-  if (tr) {
-    panel.appendChild(el('div', 'doc-tr',
-      `-> ${regimePlain(tr.from)} => ${regimePlain(tr.to)} @ ${tr.t.toFixed(1)}s`));
-    // v7 §2.5: cause is a plain phrase or null (nothing meaningful shifted) — the
-    // "marginal reclassification" deemph branch is gone; empty causes are omitted.
-    if (tr.cause) panel.appendChild(el('div', 'doc-cause', transitionProse(tr.cause)));
-    if (tr.verdict) panel.appendChild(el('div', 'doc-verdict', tr.verdict));
-  }
+  const outcome = outcomeAt(data, state.t);   // v16.4.5: post-kill outcome state
+  const tr = (data.timeline.transitions || []).filter(x => x.t <= state.t).pop();
+  // v8 §1.2: perspective.self in the key — a View-as flip rebuilds the panel at once
+  const key = `${state.replayName}|${i}|${tr ? tr.t : -1}|${self}|${outcome ? (outcome.draw ? 'D' : outcome.won ? 'W' : 'L') : ''}`;
+  const now = performance.now(), changed = fresh || key !== lastKey;
+  if (!changed && now - lastAt < 200) return; // v8: ~5 Hz live telemetry
+  if (changed) { showPhase(segs, i, outcome, tr); lastKey = key; }
+  lastAt = now;
+  const seg = segs[i], live = liveState(data, state.t, seg);   // v8 §3: playhead telemetry
+  const end = outcome && OUTCOME(outcome);
+  const adv = dwellAdv(end || advantageMeter(seg, live));
+  if (adv) showMeter(adv);
+  const posture = end ? end.posture : livePosture(live, seg);
+  setText(ui.posture, posture); ui.posture.style.color = postureColor(posture);
+  const goal = goalFor(seg.regime, posture);   // v16.4: goal suffix tracks the LIVE posture banner
+  setText(ui.goalH, goal.h); setText(ui.goal, goal.g);
+  if (seg.stats) fillStats(telemetryRows(coachCtx(seg, live)));
 }
 
-export function drawBands(ctx, w, h, data) {
+// ---- timeline ------------------------------------------------------------------------
+// Everything the "next finding" button can stop at, in time order. Lobbies have no findings,
+// so their gun kills take that role.
+export function findingMarks(data) {
+  if (!data || !data.timeline) return [];
+  if (isLobby(data)) {
+    const raw = rawSideLabels(data).selfLabel;
+    return (((data.ledger || {}).gun_kills) || []).map(k => ({ t: k.t, sev: k.victim === raw ? 'error' : k.killer === raw ? 'ok' : 'note',
+      head: `${k.killer == null ? 'Unknown' : shownName(data, k.killer)} shot down ${k.victim == null ? 'unknown' : shownName(data, k.victim)}` })).sort((a, b) => a.t - b.t);
+  }
+  return (data.timeline.segments || []).flatMap(s => (s.findings || []).filter(f => FINDINGS[f.id])
+    .map(f => ({ t: f.t, sev: FINDINGS[f.id].sev, head: FINDINGS[f.id].head }))).sort((a, b) => a.t - b.t);
+}
+export function phaseNameAt(data, t) {
+  const segs = ((data || {}).timeline || {}).segments || [], i = segIndexAt(segs, t);
+  return i < 0 ? '' : regimePlain(segs[i].regime);
+}
+
+const bandHeight = height => Math.round(height * 0.5);   // phases above, marks below
+const inkOn = hex => { // black or white, whichever reads better on the band colour
+  const c = [1, 3, 5].map(k => { const v = parseInt(hex.slice(k, k + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.18 ? '#0b0f17' : '#ffffff';
+};
+
+export function drawBands(ctx, w, height, data) {
   const tl = data && data.timeline;
   if (!tl) return;
-  const endT = tl.header.end_t || 1;
-  // v16.5: multi-aircraft — neutral bar + kill ticks (red = any kill, gold =
-  // SELF kill); the regime bands below have nothing to draw (segments stay []).
-  if (isMulti(data) || data._oneVOne === false) {
-    ctx.fillStyle = '#16203a';
-    ctx.fillRect(0, 0, w, h);
-    const selfL = String(rawSideLabels(data).selfLabel || '').trim().toLowerCase();
-    for (const gk of ((data.ledger || {}).gun_kills || [])) {
-      const x = (gk.t / endT) * w;
-      ctx.fillStyle = String(gk.killer || '').trim().toLowerCase() === selfL
-        ? '#d4a72c' : '#f85149';
-      ctx.fillRect(Math.max(0, x - 1), 0, 2, h);
-    }
-    return;
+  const endT = tl.header.end_t || 1, bh = bandHeight(height), X = t => t / endT * w;
+  ctx.fillStyle = '#0f1520'; ctx.fillRect(0, 0, w, height);
+  if (isLobby(data)) { ctx.fillStyle = '#253044'; ctx.fillRect(0, 0, w, bh); }
+  ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const s of isLobby(data) ? [] : tl.segments || []) {
+    const x = X(s.start), bw = Math.max(1, X(s.end) - x), fill = colorFor(s.regime);
+    ctx.fillStyle = fill;
+    ctx.fillRect(x + 0.5, 0, Math.max(1, bw - 1), bh);
+    const label = [regimePlain(s.regime), REGIME_SHORT[s.regime]].find(l => l && ctx.measureText(l).width < bw - 12);
+    if (label) { ctx.fillStyle = inkOn(fill); ctx.fillText(label, x + bw / 2, bh / 2 + 0.5); }
   }
-  for (const s of tl.segments || []) {
-    ctx.fillStyle = colorFor(s.regime);
-    const x0 = (s.start / endT) * w;
-    const bw = Math.max(1, (s.end / endT) * w - x0);
-    ctx.fillRect(x0, 0, bw, h);
-    ctx.fillStyle = '#0b1020'; // E5 micro: 1px band-edge gap (separation; --bg token)
-    ctx.fillRect(x0, 0, 1, h);
-    ctx.fillRect(x0 + bw - 1, 0, 1, h);
-    if (bw >= 80) { // phase C: regime label centered in band (>=80 CSS px), clipped
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x0, 0, bw, h);
-      ctx.clip();
-      ctx.font = '10px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = 'rgba(6,10,20,0.9)';
-      ctx.strokeText(s.regime, x0 + bw / 2, h / 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(s.regime, x0 + bw / 2, h / 2);
-      ctx.restore();
-    }
-  }
-  for (const s of tl.segments || []) {
-    if (!(s.annotations || []).length) continue;
-    const x = (s.start / endT) * w;
-    ctx.fillStyle = sevColor(s); // severity-colored tick (was uniform white)
-    ctx.beginPath(); // 3px triangle at segment start with annotations
-    ctx.moveTo(x, 0); ctx.lineTo(x + 3, 0); ctx.lineTo(x, 6);
-    ctx.closePath(); ctx.fill();
-  }
-  drawEventMarkers(ctx, w, h, tl, data);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  drawMarks(ctx, data, X, bh, height);
 }
 
-// scrub event anchors (Gemini critique §2): damage ticks + gun-burst start ticks
-function sevColor(s) {
-  let m = 0;
-  for (const a of s.annotations || [])
-    m = Math.max(m, /^ERROR/i.test(a) ? 3 : /^WARNING/i.test(a) ? 2 : /^OK/i.test(a) ? 0 : 1);
-  return m === 3 ? '#f85149' : m === 2 ? '#d29922' : m === 0 ? '#3fb950' : '#8b949e';
-}
-function drawEventMarkers(ctx, w, h, tl, data) {
-  const endT = tl.header.end_t || 1;
-  ctx.fillStyle = '#f85149'; // hits/damage: 2px full-height red ticks
-  for (const hh of data.hits || []) {
-    const x = (hh.t / endT) * w;
-    ctx.fillRect(Math.max(0, x - 1), 0, 2, h);
-  }
-  const self = rawSideLabels(data).selfLabel || 'dave';   // v8 §1.2: RAW label — anonymized display labels never match b.shooter
-  let last = null;
+function drawMarks(ctx, data, X, bh, height) {
+  const lane = height - bh, self = rawSideLabels(data).selfLabel || 'dave';   // v8 §1.2: RAW label — display labels never match b.shooter
+  let last = null; // gunfire: one tick per burst along the bottom
   for (const b of (data.bullets || []).slice().sort((p, q) => p.t - q.t)) {
     if (last && b.shooter === last.shooter && b.t - last.t <= 0.3) { last.t = b.t; continue; }
-    last = { shooter: b.shooter, t: b.t }; // burst start: self blue / bandit orange
-    const x = (b.t / endT) * w;
+    last = { shooter: b.shooter, t: b.t };
     ctx.fillStyle = b.shooter === self ? '#44aaff' : '#f0883e';
-    ctx.fillRect(Math.max(0, x - 0.5), h * 0.55, 1, h * 0.45);
+    ctx.fillRect(X(b.t) - 0.75, height - lane * 0.32, 1.5, lane * 0.32);
   }
-}
-
-function togglePanel() {
-  visible = !visible;
-  if (panel) panel.style.display = visible ? '' : 'none';
-  if (docBtn) docBtn.classList.toggle('doc-active', visible); // NOT 'active' — the
-  // v5: active-class lives on #topbar pills now; DOC keeps its own doc-active class
-  if (visible) updatePanel();
-  requestAnimationFrame(() => render()); // v12 §2.1: #scene resizes — re-center
-}
-
-function injectPanel() {
-  const style = document.createElement('style');
-  style.textContent = `#docpanel { position: fixed; top: 3rem; right: 0; width: min(27rem, 44vw);
-      max-height: 85vh; overflow-y: auto; pointer-events: auto; z-index: 5;
-      background: rgba(11,16,32,0.90); border-left: 1px solid #22334f;
-      padding: 0.75rem 0.95rem; font-size: 0.86rem; line-height: 1.45;
-      font-variant-numeric: tabular-nums; }
-    #docpanel .doc-head { font-weight: 600; margin-bottom: 0.4rem; display: flex;
-      justify-content: space-between; align-items: center; position: sticky; top: 0;
-      background: rgba(11,16,32,0.98); z-index: 2; }
-    #docpanel .doc-x { min-width: 40px; min-height: 40px; font-size: 1.15rem; line-height: 1;
-      padding: 0; border: none; background: transparent; color: #8fa3bf; }
-    #docpanel .doc-x:hover { color: #fff; }
-    #docpanel .doc-collapse { display: none; min-width: 40px; min-height: 40px;
-      font-size: 1rem; line-height: 1; padding: 0; border: none; background:
-      transparent; color: #8fa3bf; }
-    #docpanel .doc-collapse:hover { color: #fff; }
-    #docpanel .doc-adv { border: 1px solid #22334f; border-radius: 0.4rem;
-      padding: 0.4rem 0.5rem; margin: 0.45rem 0; background: rgba(22,32,58,0.6); }
-    #docpanel .doc-adv-h { font-size: 0.66rem; letter-spacing: 0.08em; color: #8fa3bf; }
-    #docpanel .doc-adv-status { font-weight: 700; font-size: 0.95rem; margin: 0.1rem 0; }
-    #docpanel .doc-adv-tick { position: absolute; left: 50%; top: -2px; width: 1px;
-      height: 10px; background: #8fa3bf; }
-    #docpanel .doc-adv-lab { position: absolute; top: 9px; font-size: 0.55rem;
-      letter-spacing: 0.06em; color: #6e7681; }
-    #docpanel .doc-adv-bar { position: relative; height: 6px; background: #30466b; border-radius: 3px;
-      overflow: hidden; margin: 0.25rem 0; }
-    #docpanel .doc-adv-fill { height: 100%; border-radius: 3px; }
-    #docpanel .doc-adv-why { font-size: 0.78rem; color: #cfe0f5; }
-    #docpanel .doc-posture { font-weight: 700; margin-bottom: 0.4rem; }
-    #docpanel .doc-stats { opacity: 0.85; margin-bottom: 0.4rem; }
-    #docpanel .doc-annot { margin: 0.35rem 0; padding-left: 0.5rem; border-left: 2px solid #22334f; }
-    #docpanel .doc-tr { margin-top: 0.5rem; opacity: 0.9; }
-    #docpanel .doc-cause { margin: 0.2rem 0 0.2rem 0.5rem; }
-    #docpanel .doc-verdict { margin: 0.2rem 0 0.2rem 0.5rem; font-style: italic; }
-    #docpanel .deemph { color: #8b949e; font-style: italic; }
-    #docpanel .doc-tag { margin: 0.2rem 0 0.2rem 0.5rem; color: #8b949e; font-size: 0.78rem; }
-    #docpanel .doc-lobby-h { font-size: 0.66rem; letter-spacing: 0.08em; color: #8fa3bf;
-      margin: 0.5rem 0 0.25rem; font-weight: 700; }
-    #docpanel .doc-score { border-collapse: collapse; width: 100%; font-size: 0.78rem; }
-    #docpanel .doc-score th { text-align: left; color: #6e7681; font-weight: 600;
-      padding: 0.1rem 0.3rem; border-bottom: 1px solid #22334f; }
-    #docpanel .doc-score td { padding: 0.14rem 0.3rem; border-bottom: 1px solid #16203a; }
-    #docpanel .doc-score-self td { background: rgba(68,170,255,0.10); color: #fff; }
-    #docpanel .doc-kill { padding: 0.12rem 0 0.12rem 0.4rem; border-left: 2px solid #22334f;
-      cursor: pointer; font-size: 0.78rem; }
-    #docpanel .doc-kill:hover { background: rgba(248,81,73,0.10); }
-    #docpanel .doc-goal-h { margin: 0.2rem 0 0.1rem; color: #79c0ff; }
-    #docpanel .doc-goal-g { margin: 0 0 0.5rem; opacity: 0.9; }
-    #docpanel .doc-card { margin: 0.4rem 0; padding: 0.35rem 0.5rem; border-left: 3px solid #22334f; background: rgba(22,30,50,0.55); border-radius: 0 4px 4px 0; }
-    #docpanel .doc-card.sev-error { border-left-color: #f85149; }
-    #docpanel .doc-card.sev-warning { border-left-color: #d29922; }
-    #docpanel .doc-card.sev-note, #docpanel .doc-card.sev-tip { border-left-color: #58a6ff; }
-    #docpanel .doc-card.sev-ok { border-left-color: #3fb950; }
-    #docpanel .doc-card-h { font-weight: 700; }
-    #docpanel .doc-card-why { opacity: 0.92; margin: 0.15rem 0; }
-    #docpanel .doc-card-try { margin: 0.15rem 0; }
-    #docpanel .doc-card-ref { text-align: right; font-size: 0.72rem; color: #8b949e; font-style: italic; }
-    #docpanel .doc-card-none { opacity: 0.6; margin: 0.35rem 0; }
-    #docpanel .doc-gridrow { display: grid; grid-template-columns: 9.2rem 1fr; column-gap: 0.6rem;
-      align-items: baseline; padding: 0.16rem 0; border-bottom: 1px solid rgba(34,51,79,0.35); }
-    #docpanel .doc-gridlabel { opacity: 0.78; white-space: nowrap; }
-    #docpanel .doc-gridvalue { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    #docpanel .doc-gridhint { grid-column: 2; opacity: 0.68; font-size: 0.74rem; line-height: 1.3; }
-    #docpanel .doc-cause-deemph summary { cursor: pointer; opacity: 0.7; margin-left: 0.5rem; }
-    #topbar button.doc-active { background: #1f6feb; color: #fff; } /* v5: #controls gone */
-    /* phase-6 polish: wrap, focus-visible, min touch targets */
-    #topbar { flex-wrap: wrap; }
-    #hud { flex-wrap: wrap; }
-    #topbar button { min-height: 2.5rem; min-width: 2.5rem; }
-    *:focus-visible { outline: 2px solid #58a6ff; outline-offset: 1px; }
-    /* narrow viewports: panel becomes a bottom sheet (Dave req. 4).
-       50rem = 800px: the spec's own narrow-shot viewport; 48rem (768px) could
-       never fire at 800px — reconciled, flagged at handoff */
-    @media (max-width: 50rem) {
-      /* v12 §2.1: true split-screen — #docpanel is an in-flow flex child of
-         #app (between #scene and #transport), so opening Coach SHRINKS #scene
-         into the top ~55% instead of floating over the jets */
-      #docpanel { position: static; left: auto; right: auto; top: auto; bottom: auto;
-        flex: 0 0 32dvh; height: 32dvh; max-height: 32dvh; width: 100%;
-        box-sizing: border-box; border-left: none; border-top: 1px solid #22334f; }
-      #docpanel.doc-compact { flex: 0 0 auto; height: auto; max-height: 112px;
-        overflow: hidden; }
-      #docpanel.doc-compact > :not(.doc-head):not(.doc-adv) { display: none; }
-      #docpanel .doc-collapse { display: inline-flex; align-items: center;
-        justify-content: center; }
-    }`;
-  document.head.appendChild(style);
-  panel = document.createElement('div');
-  panel.id = 'docpanel';
-  // v12 §2.1: in-flow flex child of #app (before transport/scrub) so the mobile
-  // split-screen works; desktop keeps position:fixed (flow position irrelevant)
-  const appRoot = document.getElementById('app');
-  const anchor = appRoot && (document.getElementById('transport') || document.getElementById('scrub'));
-  if (anchor) appRoot.insertBefore(panel, anchor);
-  else (appRoot || document.body).appendChild(panel);
-  docBtn = document.createElement('button');
-  docBtn.textContent = 'Coach';
-  docBtn.setAttribute('aria-label', 'toggle doctrine panel');
-  docBtn.title = 'Toggle doctrine panel — verbatim annotations, posture, and cited commentary for the current segment';
-  docBtn.addEventListener('click', togglePanel);
-  const vs = $('vfm-viewseg'); // v4: topbar order — emblem | replay | view | Coach | ...
-  if (vs) vs.after(docBtn); else $('topbar').appendChild(docBtn);
+  ctx.fillStyle = '#f85149'; // hits
+  for (const hit of data.hits || []) ctx.fillRect(Math.max(0, X(hit.t) - 1), height - lane * 0.5, 2, lane * 0.5);
+  const r = Math.min(5, lane * 0.18);
+  for (const m of findingMarks(data)) {
+    ctx.beginPath(); ctx.arc(Math.max(r + 1, X(m.t)), bh + r + 2.5, r, 0, 2 * Math.PI);
+    ctx.fillStyle = MARK_COLOR[m.sev]; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = '#0f1520'; ctx.stroke();
+  }
 }
 
 export function initDoctrine() {
-  injectPanel();
-  // v5 phase 3: phones start collapsed (Coach pill opens it) — the 40vh sheet
-  // used to bury the scene; desktop keeps the DEFAULT VISIBLE decision.
-  const narrow = window.matchMedia && window.matchMedia('(max-width: 50rem)').matches;
-  if (narrow) { visible = false; panel.style.display = 'none'; }
-  else docBtn.classList.add('doc-active'); // panel DEFAULT VISIBLE (decided)
+  panel = h('div', { id: 'docpanel', role: 'region', 'aria-label': 'Coach' });
+  mountSide('coach', panel);
+  window.addEventListener('vfm-side', () => { lastKey = ''; updatePanel(); });
+  window.addEventListener('vfm-settings-trail', () => { lastKey = ''; });
   window.addEventListener('keydown', ev => {
-    const tag = ((ev.target && ev.target.tagName) || '').toUpperCase();
-    if (tag === 'SELECT' || tag === 'INPUT') return; // same guard as controls.js
-    if (ev.key === 'Escape') { if (visible) togglePanel(); return; } // v6 §1: × parity
-    if (ev.key !== 'd' && ev.key !== 'D') return;
+    if (typing(ev) || layerOpen() || (ev.key !== 'd' && ev.key !== 'D')) return;
     ev.preventDefault();
-    togglePanel();
+    toggleSide('coach');
   });
 }

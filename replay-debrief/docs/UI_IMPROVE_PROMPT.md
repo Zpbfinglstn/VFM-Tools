@@ -12,9 +12,9 @@ of Dave's controls work (playback, step + smooth tween, 0.25–16× speed, repla
 doctrine panel), the narrow-mode scrub-overlap bug is fixed. The replay-analysis ENGINE is
 complete and validated. **This pass is not a rebuild — it is to make the app actually TEACH.**
 
-**Spec to read first:** `/workspace/vfm-replay/ui/UI_REVIEW.md` (critical, screen-tested review).
-Engine + data contract: `/workspace/vfm-replay/README.md` §8. Existing UI source:
-`/workspace/vfm-replay/ui/static/` (app.js, controls.js, render.js, doctrine.js, index.html).
+**Spec to read first:** `replay-debrief/UI_REVIEW.md` (critical, screen-tested review).
+Engine + data contract: `replay-debrief/README.md` §8. Existing UI source:
+`replay-debrief/src/` (app.js, controls.js, render.js, doctrine.js, index.html).
 
 **The verdict to fix: functionally excellent, pedagogically weak.** The 3D scene is a developer
 debug trace — a learner cannot read geometry, heading, who-is-on-whose-tail, or any firing cue
@@ -52,7 +52,7 @@ via the ACJ pipeline + group-chat protocol.
 - @judge: evaluate each phase against its spec + UI_REVIEW.md before moving on.
 - **Visual verification is MANDATORY — Dave has granted the bots permission to use the Hermes
   screen for app testing.** It is a headless desktop on DISPLAY :20 (1440×900). Method: launch
-  Chromium there (`env DISPLAY=:20 XAUTHORITY=/opt/data/bot-desktop/Xauthority /usr/bin/chromium
+  Chromium there (`chromium
   --no-sandbox --user-data-dir=<fresh-dir> --remote-debugging-port=9222
   --remote-debugging-address=127.0.0.1 '<app-url>'`), drive + verify over CDP :9222, capture the
   real screen with `computer_use capture(app='screen')`, and **downscale captures before

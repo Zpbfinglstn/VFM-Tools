@@ -2,11 +2,11 @@
 """Cross-check Dave's circle-sim sustained-turn curves (from in-game turn diagrams)
 against telemetry-derived sustained turn (energy-stable windows)."""
 import sys, os, json, math, re, glob
-sys.path.insert(0, '/opt/data/cache/scratch')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vrb_parser import parse
 from review import Track, G
 
-HTML = '/opt/data/attachments/web-e4600db5cc1995a4-VFM-Circle-Sim---Speed-Fix-2.html'
+HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'circle-sim.html')
 KT = 0.5144  # knots -> m/s
 
 def load_sim_data():
@@ -71,7 +71,7 @@ if __name__ == '__main__':
         pts, mx, opt, band = sim_curve(speeds, data, jet)
         print(f"  {jet}: peak {mx:.1f} deg/s @ {opt} kts ({opt*KT:.0f} m/s), band {band[0]}-{band[1]} kts")
     # telemetry: re-derive sustained per vehicle
-    REPLAYS = '/workspace/Replays'
+    REPLAYS = os.environ.get('VFM_REPLAYS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'Replays')
     pools = {0: [], 1: [], 2: []}
     vrbs = sorted(glob.glob(os.path.join(REPLAYS, '*.vrb')))
     for vrb in vrbs:

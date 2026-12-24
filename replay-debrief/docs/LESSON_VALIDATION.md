@@ -74,7 +74,7 @@ Verified each lesson against re-derived telemetry: gun deflection (da=95°), ban
 ## Bottom line
 The lesson engine's **geometry, gun solution, scissors, speed warnings, and citations are accurate and well-grounded**; the per-player 2× requirement holds; JS/cache/live engines agree. The single refinement worth making is the **energy-reference consistency (F1)** — it only nudges marginal energy calls and does not affect the bulk of the lessons.
 
-*Reproduce: `/opt/data/cache/scratch/verify_lessons.py` (stats + claim audit); walkthrough + perspective demo inline in session.*
+*Reproduce: `<local-path>` (stats + claim audit); walkthrough + perspective demo inline in session.*
 
 ---
 

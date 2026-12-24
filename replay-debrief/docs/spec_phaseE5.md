@@ -118,4 +118,4 @@ playhead-visible : at a scrubbed t, sample the scrub column — assert a promine
 phase: E5
 name: Timeline polish + modern UI pass
 total_phases: 5   (review pass E1-E5; E4 closed at 1fb947c — E5 is the LAST review-pass item)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

@@ -2,17 +2,15 @@
 """Standalone packaging generator (Phase 7): bakes the dev UI into ONE clickable
 HTML file — no server, no terminal, offline forever.
 
-How it works: all four ES modules inline as classic IIFE scripts (file:// forbids
-modules), cross-module bindings resolve lazily through `with(NS)` wrappers (the
-app<->controls/doctrine eval-time cycle is safe because no module calls another
-at eval time — the phase-4 ruling; top-of-IIFE destructuring could NOT survive
-it: APP must pre-exist as {} for doctrine/controls, while app.js's trailing
-bootstrap needs their exports). All 247 replays inline as lazy
-`<script type="application/json">` data tags (file:// forbids fetch), parsed on
-demand per selection. 'bullets' (3.9 MB corpus-wide, rendered by no UI code path)
-is stripped — the only data divergence, recorded in the manifest.
+How it works: every ES module becomes a classic IIFE script (file:// forbids modules) that
+fills a namespace object. Imports turn into plain const bindings: from a module emitted
+earlier they are destructured, from a later one (the app<->controls/doctrine cycles) each
+function gets a small forwarder. Only functions may cross such a cycle; the build fails on
+anything else. (Until v17 imports were with(NS) blocks, which keep a browser from optimising
+any code inside them: trends over 246 duels took 99 s instead of 9, a frame twice as long.)
+Replays inline as `<script type="application/json">` data tags, parsed on demand.
 
-Dev source (ui/static/*.js, serve.py, index.html) stays the source of truth;
+Dev source (src/*.js, serve.py, index.html) stays the source of truth;
 this artifact is GENERATED — never hand-edit. Regenerate: python ui/build_standalone.py
 """
 import argparse
@@ -21,19 +19,16 @@ import os
 import re
 import sys
 
-_UI = os.path.dirname(os.path.abspath(__file__))
-MODULES = {'vrbparse.js': 'VRBPARSE', 'render.js': 'RENDER', 'cockpit.js': 'COCKPIT', 'energy.js': 'ENERGY', 
-           'jetmodels.js': 'JETMODELS', 'settings.js': 'SETTINGS', 'overlays.js': 'OVERLAYS',
-           'hud.js': 'HUD', 'perspective.js': 'PERSPECTIVE',
-           'regime.js': 'REGIME', 'doctrine-engine.js': 'DOCTRINE_ENGINE',
-           'help.js': 'HELP', 'coach.js': 'COACH', 'doctrine.js': 'DOCTRINE', 'controls.js': 'CONTROLS',
-           'lessons.js': 'LESSONS', 'upload.js': 'UPLOAD', 'app.js': 'APP'}
+_UI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # emission order: APP last (BOOTSTRAP runs after all namespaces); deps before
 # dependents — JETMODELS/SETTINGS before RENDER (render.js imports them), COCKPIT
 # before HUD (hud.js imports it), VRBPARSE before UPLOAD, HELP before DOCTRINE
-ORDER = ['jetmodels.js', 'settings.js', 'perspective.js', 'regime.js', 'vrbparse.js', 'render.js', 'cockpit.js', 'energy.js',
-         'hud.js', 'overlays.js', 'help.js', 'coach.js', 'doctrine.js',
-         'controls.js', 'lessons.js', 'doctrine-engine.js', 'upload.js', 'app.js']
+ORDER = ['state.js', 'jetmodels.js', 'settings.js', 'ui.js', 'library.js', 'perspective.js', 'game-numbers.js', 'regime.js', 'vrbparse.js', 'render.js', 'radar.js', 'cockpit.js', 'energy.js',
+         'hud.js', 'overlays.js', 'help.js', 'findings.js', 'tactics.js', 'coach.js', 'debrief.js', 'doctrine.js',
+         'controls.js', 'lessons.js', 'doctrine-engine.js', 'trends.js', 'display.js', 'libview.js', 'upload.js', 'app.js']
+
+# namespace object per module: 'game-numbers.js' -> M_GAME_NUMBERS
+NS_OF = {m: 'M_' + re.sub(r'\W', '_', m[:-3]).upper() for m in ORDER}
 
 # v4 bundle (Dave 2026-12-14): three demo replays embedded so first-run users see the
 # full system without uploading their own. Dave's own 1c/2c turn-kill demos land later.
@@ -58,55 +53,23 @@ def _anonymize(obj, names):
     if isinstance(obj, str):
         return names.get(obj, obj)
     return obj
-NS_OF = dict(MODULES)
 EXPORT_RE = re.compile(r'^export\s+(?:async\s+)?(?:function|const|let|var|class)\s+(\w+)', re.M)
 IMPORT_RE = re.compile(r"^import\s+\{([^}]+)\}\s+from\s+'\./([\w.-]+)';?[ \t]*$", re.M)
 
-HEAD_CSS = """
-  html, body { margin: 0; height: 100%; background: #0b1020; color: #cfe0f5;
-               font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
-  #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-  #topbar { display: flex; gap: 1ch; align-items: center; flex: 0 0 auto;
-            padding: 0.6ch 1ch; position: relative; z-index: 30; }
-  #hud { flex: 1 1 auto; text-align: right; white-space: pre; opacity: 0.92;
-         overflow: hidden; text-overflow: ellipsis; }
-  #scene { flex: 1 1 auto; width: 100%; min-height: 0; display: block; cursor: grab; }
-  #scrub { flex: 0 0 7vh; height: 7vh; min-height: 0; width: 100%; display: block; cursor: pointer;
-           border-top: 1px solid #22334f; }
-  #scene, #scrub { touch-action: none; user-select: none; -webkit-user-select: none; } /* v7 §1: parity with static/index.html — the standalone build was missing this, which is what broke touch on Dave's Pixel */
-  select { background: #16203a; color: inherit; border: 1px solid #22334f;
-           border-radius: 4px; max-width: min(32ch, 32vw); text-overflow: ellipsis; }
-#topbar { background: rgba(16,24,40,0.82); backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px); }
-  #docpanel, #lessonoverlay, #settingspanel { backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px); font-variant-numeric: tabular-nums;
-    border-color: rgba(120,165,255,0.16) !important; }
-  #hud, #transport { font-variant-numeric: tabular-nums; }
-  #splash { position: fixed; inset: 0; z-index: 99; display: flex;
-            align-items: center; justify-content: center; background: #0b1020;
-            font-size: 1.2rem; opacity: 0.9; }
-  @media (max-width: 50rem) { /* v5 phase 3: mirrors index.html mobile rules */
-    #scrub { flex: 0 0 44px; height: 44px; }
-    #lessonoverlay, #settingspanel, #helpoverlay {
-      left: 8px !important; right: 8px !important; width: auto !important;
-      max-width: none !important; transform: none !important;
-      top: calc(var(--topbar-h, 52px) + 6px); bottom: auto; }
-    #topbar, #docpanel, #lessonoverlay, #settingspanel {
-      backdrop-filter: none; -webkit-backdrop-filter: none; }
-    #topbar { background: rgba(11,16,32,0.96); }
-    #docpanel, #lessonoverlay, #settingspanel { background: rgba(11,16,32,0.96) !important; }
-  }
-"""
+SPLASH = '<div id="splash" style="position:fixed;inset:0;z-index:99;display:grid;place-items:center;background:#0b0f17">Loading</div>\n'
 
-BODY_HTML = """<div id="splash"><img id="splash-emblem" alt="" style="height:96px;width:96px;border-radius:50%;display:none;margin-bottom:12px">Loading Dave's VFM Replay Debrief…</div>
-<div id="app">
-  <div id="topbar">
-    <select id="replay" aria-label="replay"></select>
-    <span id="hud">loading…</span>
-  </div>
-  <canvas id="scene"></canvas>
-  <canvas id="scrub" aria-label="timeline scrubber"></canvas>
-</div>"""
+
+def page_parts(static_dir):
+    """The stylesheet and the #app markup, taken from src/index.html so the build cannot
+    drift from the dev page. Fails loudly when the page no longer has the expected shape."""
+    with open(os.path.join(static_dir, 'index.html'), encoding='utf-8') as f:
+        page = f.read()
+    css = re.search(r'<style>([\s\S]*?)</style>', page)
+    body = re.search(r'<body>\s*(<div id="app">[\s\S]*?)\s*<script type="module"', page)
+    if not css or not body:
+        raise ValueError('index.html: <style> block or #app markup not found')
+    return css.group(1), SPLASH + body.group(1)
+
 
 # Runs the standalone bootstrap AFTER all namespaces are populated. E1: the
 # standalone artifact carries NO embedded data — it boots straight to the upload
@@ -114,21 +77,16 @@ BODY_HTML = """<div id="splash"><img id="splash-emblem" alt="" style="height:96p
 # overlay replaces it. Dev mode (http://) is NOT built here; it uses app.js's own
 # protocol-gated boot (auto-load cache), so the 27-case harness is untouched.
 BOOTSTRAP = """<script>
-CONTROLS.initControls();
-DOCTRINE.initDoctrine();
-HELP.initHelp();
-LESSONS.initLessons();
-SETTINGS.initSettings();
-UPLOAD.initUpload();
-try {
-  var _se = document.getElementById('splash-emblem');
-  var _fl = document.getElementById('vfm-favicon');
-  if (window.ASSETS) {
-    if (_se && ASSETS.emblem) { _se.src = ASSETS.emblem; _se.style.display = 'block'; }
-    if (_fl && ASSETS.emblem) _fl.href = ASSETS.emblem;
-  }
-} catch (e) {}
-document.getElementById('splash').style.display = 'none';
+M_SETTINGS.restoreSettings();
+M_CONTROLS.initControls();
+M_DOCTRINE.initDoctrine();
+M_LESSONS.initLessons();
+M_LIBVIEW.initLibrary();
+M_HELP.initHelp();
+M_UPLOAD.initUpload();
+M_DISPLAY.initSettings();
+if (window.ASSETS && ASSETS.emblem) document.getElementById('vfm-favicon').href = ASSETS.emblem;
+document.getElementById('splash').remove();
 </script>"""
 
 # app.js's dev-mode trailing bootstrap lines — stripped from the body here (the
@@ -146,17 +104,32 @@ def _json_tag(tag_id, obj):
     return f'<script type="application/json" id="{tag_id}">{text}</script>'
 
 
-def module_to_iife(name, js):
-    """Strip imports/exports, wrap the body in an IIFE returning its exports.
+def _bindings(name, imports, sources):
+    """Import statements as const bindings (see the module docstring)."""
+    out = []
+    for names, src in imports:
+        names = [n.strip() for n in names.split(',') if n.strip()]
+        ns = NS_OF[src]
+        exported = EXPORT_RE.findall(sources[src])
+        missing = [n for n in names if n not in exported]
+        if missing:
+            raise ValueError(f'{name}: {missing} not exported by {src}')
+        if ORDER.index(src) < ORDER.index(name):
+            out.append(f'const {{ {", ".join(names)} }} = {ns};')
+            continue
+        for n in names:   # cycle: the other module is not evaluated yet
+            if not re.search(rf'^export\s+(?:async\s+)?(?:function\s+{n}\b|const\s+{n}\s*=\s*(?:async\s*)?(?:\w+|\([^)]*\))\s*=>)', sources[src], re.M):
+                raise ValueError(f'{name}: "{n}" from {src} is a value imported across a cycle; move it to a leaf module')
+            out.append(f'const {n} = (...a) => {ns}.{n}(...a);')
+    return '\n'.join(out) + '\n'
 
-    Cross-module imports become `with(NS){` wrappers (lazy binding at reference
-    time — the only shape that survives the app<->controls/doctrine eval cycle).
-    Raises on any leftover import (drift guard: a new module import means the
-    generator needs a new dependency edge, not a silent misbuild).
-    """
+
+def module_to_iife(name, js, sources):
+    """Strip imports/exports, wrap the body in an IIFE returning its exports. Raises on any
+    leftover import (drift guard: a new import form needs the generator to learn it)."""
     imports = IMPORT_RE.findall(js)
     exports = EXPORT_RE.findall(js)
-    if not exports:
+    if not exports and name != 'app.js':
         raise ValueError(f'{name}: no exports found')
     body = IMPORT_RE.sub('', js)
     body = re.sub(r'^export\s+', '', body, flags=re.M)
@@ -165,20 +138,12 @@ def module_to_iife(name, js):
     boot = TRAIL_BOOT.search(body)
     if boot:
         body = body[:boot.start()] + '\n'
-        if 'loadIndex' not in exports:
-            exports.append('loadIndex')  # bootstrap contract (generator-side)
     elif name == 'app.js':
         raise ValueError('app.js: trailing E1 boot block not found — TRAIL_BOOT '
                          'regex drifted; standalone would double-init')
-    ns = NS_OF[name]
-    deps = ''.join(f'with({NS_OF[src]}) {{\n' for _, src in imports)
-    close = '}\n' * len(imports)
-    ret = 'return { %s };\n' % ', '.join(exports)
-    # Object.assign into the PRE-DECLARED live namespace: `with(NS)` closures bind
-    # to that object, so reassignment (NS = ...) would leave them reading a stale {}
-    # no imports -> deps/close empty -> plain IIFE; imports -> nested with() blocks
-    # tail: '}' fn body + '()' IIFE call + ')' Object.assign call + ';'
-    return ('Object.assign(%s, function () {\n' % ns) + deps + body + '\n' + ret + close + '}());\n'
+    # Object.assign into the PRE-DECLARED namespace: forwarders keep a reference to it
+    return ('Object.assign(%s, function () {\n"use strict";\n' % NS_OF[name]) + _bindings(name, imports, sources) + body \
+        + '\nreturn { %s };\n}());\n' % ', '.join(exports)
 
 
 def build(cache_dir, static_dir, out_path, bundle_all=False):
@@ -192,9 +157,8 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
     import base64
     asset_parts = []
     # v5: hero/emblem ship as WebP (<=960px / 192px) — the full-res JPEG base64 was
-    # the payload bloat; dropzone stays JPEG (baked reticle art, q already tuned).
-    for aname, exts in (('hero', ('.webp', '.jpg')), ('emblem', ('.webp', '.jpg')),
-                        ('dropzone', ('.jpg',))):
+    # the payload bloat.
+    for aname, exts in (('hero', ('.webp', '.jpg')), ('emblem', ('.webp', '.jpg'))):
         for ext in exts:
             ap = os.path.join(static_dir, 'assets', aname + ext)
             if os.path.isfile(ap):
@@ -203,11 +167,15 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
                     asset_parts.append(
                         f"{aname}: 'data:{mime};base64,{base64.b64encode(f.read()).decode()}'")
                 break
+    css, body_html = page_parts(static_dir)
     scripts = ['<script>\nwindow.ASSETS = {' + ', '.join(asset_parts) + '};\n</script>']
     scripts.append('<script>\nvar ' + ', '.join(f'{n} = {{}}' for n in NS_OF.values()) + ';\n</script>')
+    sources = {}
     for mod in ORDER:
-        js = open(os.path.join(static_dir, mod)).read()
-        scripts.append('<script>\n' + module_to_iife(mod, js) + '</script>')
+        with open(os.path.join(static_dir, mod), encoding='utf-8') as f:
+            sources[mod] = f.read()
+    for mod in ORDER:
+        scripts.append('<script>\n' + module_to_iife(mod, sources[mod], sources) + '</script>')
     # v4 bundle: <script id="vfm-index"> + <script id="vfm-data-<name>"> (loadReplay /
     # loadIndex prefer these over fetch). '</' escaped so JSON can never close the tag.
     import json as _json
@@ -265,12 +233,13 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
             scripts.append(f'<script type="application/json" id="vfm-data-{bi}">' + esc(txt) + '</script>')
     scripts.append(BOOTSTRAP)
     html = ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+            '<meta name="color-scheme" content="dark">\n'
             '<title>Dave\'s VFM Replay Debrief</title>\n<link rel="icon" id="vfm-favicon">\n'
-            '<style>' + HEAD_CSS + '</style>\n'
-            '</head>\n<body>\n' + BODY_HTML + '\n' + '\n'.join(scripts) + '\n</body>\n</html>\n')
+            '<style>' + css + '</style>\n'
+            '</head>\n<body>\n' + body_html + '\n' + '\n'.join(scripts) + '\n</body>\n</html>\n')
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, 'w') as f:
+    with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
     return {'bytes': os.path.getsize(out_path), 'replays': len(bundled), 'stripped': []}
 
@@ -278,7 +247,7 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--cache', default=os.path.join(_UI, 'cache'))
-    ap.add_argument('--static', default=os.path.join(_UI, 'static'))
+    ap.add_argument('--static', default=os.path.join(_UI, 'src'))
     ap.add_argument('--out', default=os.path.join(_UI, 'dist', 'vfm-debrief.html'))
     ap.add_argument('--all', action='store_true',
                     help='bundle every cached replay (full-corpus artifact)')

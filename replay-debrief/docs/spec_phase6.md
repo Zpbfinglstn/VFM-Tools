@@ -114,4 +114,4 @@ hud-speed        folded into space-toggle: while playing, HUD text matches /@\d/
 phase: 6
 name: Polish — responsive + UX + marginal-deemph display rule
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

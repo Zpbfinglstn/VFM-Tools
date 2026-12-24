@@ -11,14 +11,14 @@ now building the interactive **debrief UI** that consumes it. @architect @coder 
 work this via the ACJ pipeline + group-chat protocol.
 
 **Engine contract — build against this, do NOT modify the engine:**
-- `/workspace/vfm-replay/` — `README.md` documents everything (start at §8 "UI").
+- `replay-debrief/` — `README.md` documents everything (start at §8 "UI").
 - `regime.debrief(vrb_path)` → `{ledger, timeline, transitions}`:
   - `ledger` — deaths/kills reconciled to ground truth (kills, deaths, verdict).
   - `timeline` — per maneuver segment: regime label, spd/alt/rng/aspect/turn, doctrine
     annotations (mistake/verdict/recommendation + cited passage), ATA/AA posture.
   - `transitions` — cause + doctrinal verdict between segments.
-- Data: 247 replays in `/workspace/Replays` (`.vrb` telemetry + `.vri` result JSON). Dave =
-  player "CDRM13" (flies T16). Run with the project venv python.
+- Data: 247 replays in `Replays` (`.vrb` telemetry + `.vri` result JSON). Dave =
+  player "Dave" (flies T16). Run with the project venv python.
 
 **UI requirements (Dave, non-negotiable):**
 1. Keyboard + mouse controls — select replay, scrub, jump.

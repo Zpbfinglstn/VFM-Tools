@@ -125,4 +125,4 @@ export function drawScene(ctx, data, t, cam, view)
 phase: 2
 name: Replay viewer — server + 3D canvas render + scrub
 total_phases: 6
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

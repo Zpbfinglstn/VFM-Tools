@@ -142,4 +142,4 @@ raw-path-cone     : upload r116 raw .vrb, orbit, cones on -> hook cones:2 + pixe
 phase: E4
 name: F-16 cockpit HUD + look-around + smoothness fix
 total_phases: 5   (review pass E1-E5; E3 closed at 298a302)
-workspace: /workspace/vfm-replay
+workspace: replay-debrief

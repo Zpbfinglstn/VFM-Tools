@@ -12,11 +12,33 @@ import os
 import re
 import sys
 
-_ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'engine')
 if _ENGINE not in sys.path:
     sys.path.insert(0, _ENGINE)
 
+from shooter import MAX_OFF_DEG, shooter_of  # noqa: E402  (same directory)
+
 SCHEMA = 1
+
+_END_RE = re.compile(r'^Match ended:\s*(.+?)\s*!?$', re.I)
+
+
+def _vri_verdict(vri):
+    """The game's own match verdict from .vri logEvents — the LAST 'Match ended:'
+    line counts (same rule as src/library.js verdictOf / readMeta). The engine's
+    reconcile only captures '<Team> wins!', so draws are recorded here as
+    ledger['draw']. -> {'winTeam': 0|1|None, 'draw': bool}, or None when the log
+    carries no verdict at all."""
+    win_team, draw, found = None, False, False
+    for ev in (vri or {}).get('logEvents') or []:
+        m = _END_RE.match(str((ev or {}).get('message') or ''))
+        if not m:
+            continue
+        found = True
+        win_team = 0 if re.match(r'alpha wins', m.group(1), re.I) else \
+                   1 if re.match(r'bravo wins', m.group(1), re.I) else None
+        draw = bool(re.match(r'draw', m.group(1), re.I))
+    return {'winTeam': win_team, 'draw': draw} if found else None
 
 
 class FormatDriftError(Exception):
@@ -183,8 +205,7 @@ def _track_label(tr):
 
 def extract_tracks(res, dave_label, opp_label):
     """parse() result -> {"tracks", "keyframes", "bullets", "hits"} with rounded arrays.
-    Bullet 'shooter' = nearest-muzzle rule (same as regime.py:166): compare
-    dist(bullet.pos, track.pos@t); the closer aircraft fired it, by label.
+    Bullet 'shooter' = the jet whose nose it left (shooter.py), by label.
     'hits' = Damage events (tidx 5) — the game's own hit registration (F2 ruling
     e683b3a: data-driven tracers, no geometric COLLIDE_M). Raises KeyError if a
     label has no matching track."""
@@ -198,8 +219,6 @@ def extract_tracks(res, dave_label, opp_label):
     tracks = {k: {'eid': tr['eid'], 'label': _track_label(tr), 'n_kfs': len(tr['kfs'])}
               for k, tr in pairs.items()}
     keyframes = {k: _round_kfs(tr['kfs']) for k, tr in pairs.items()}
-    ts = {k: [kf[0] for kf in tr['kfs']] for k, tr in pairs.items()}
-    pos = {k: [kf[1] for kf in tr['kfs']] for k, tr in pairs.items()}
     bullets = []
     hits = []
     for e in res['events']:
@@ -208,12 +227,11 @@ def extract_tracks(res, dave_label, opp_label):
             continue
         if e['tidx'] != 3:
             continue
-        best = min(pairs, key=lambda k: math.dist(
-            e['pos'], pos[k][_nearest_idx(ts[k], e['t'])]))
+        best, _ = shooter_of(e, pairs.values())
         bullets.append({'t': round(e['t'], 2),
                         'pos': [round(x, 1) for x in e['pos']],
                         'vel': [round(x, 1) for x in e['vel']],
-                        'shooter': _track_label(pairs[best])})
+                        'shooter': _track_label(best)})
     return {'tracks': tracks, 'keyframes': keyframes, 'bullets': bullets,
             'hits': hits}
 
@@ -223,8 +241,8 @@ def _multi_parts(res, hdr, vri_players):
     allTracks (every labeled aircraft, keys dave/opponent/p<eid>), keyframes for
     all of them, missiles (>350 m/s max speed) and flares (<=350 m/s) with
     launch-point shooter inference (nearest aircraft within 500 m), and bullets
-    re-attributed to the nearest aircraft within 100 m (else None). Mirrors
-    ui/static/vrbparse.js classifyProjectiles/inferShooter + upload.js toCacheShape.
+    given to the aircraft whose nose they left (shooter.py; else None). Mirrors
+    src/vrbparse.js classifyProjectiles/inferShooter + upload.js toCacheShape.
     Returns None when the replay is not multi-aircraft."""
     aircraft = [tr for tr in res['tracks'] if tr['meta'] and len(tr['kfs']) >= 2]
     if len(aircraft) <= 2:
@@ -273,21 +291,16 @@ def _multi_parts(res, hdr, vri_players):
             rec['shooter'] = None
             rec['shooterTeam'] = None
             flares.append(rec)
-    # bullets: nearest aircraft within 100 m, else None (multi attribution gate)
+    # bullets: the jet whose nose the round left; None when nobody's fits
     bullets = []
     for e in res['events']:
         if e['tidx'] != 3:
             continue
-        best, best_d = None, float('inf')
-        for tr in aircraft:
-            i = _nearest_idx([k[0] for k in tr['kfs']], e['t'])
-            d = math.dist(e['pos'], tr['kfs'][i][1])
-            if d < best_d:
-                best_d, best = d, tr
+        best, off = shooter_of(e, aircraft)
         bullets.append({'t': round(e['t'], 2),
                         'pos': [round(x, 1) for x in e['pos']],
                         'vel': [round(x, 1) for x in e['vel']],
-                        'shooter': _track_label(best) if best and best_d <= 100 else None})
+                        'shooter': _track_label(best) if best and off <= MAX_OFF_DEG else None})
     return {'allTracks': all_tracks, 'keyframes': keyframes,
             'missiles': missiles, 'flares': flares, 'bullets': bullets}
 
@@ -315,14 +328,20 @@ def build(vrb_path):
     # v16.5: multi-aircraft replays (>2 .vri players) carry the lobby payload —
     # allTracks/missiles/flares, NO 1v1 timeline (segments stay []; the UI renders
     # the lobby scoreboard + kill feed instead of doctrine).
-    vri_players = None
+    vri = None
     vri_path = os.path.splitext(vrb_path)[0] + '.vri'
     if os.path.exists(vri_path):
         try:
             with open(vri_path) as f:
-                vri_players = json.load(f).get('players')
+                vri = json.load(f)
         except (OSError, ValueError):
-            vri_players = None
+            vri = None
+    vri_players = (vri or {}).get('players')
+    # v17 (review item 1): record the game's draw verdict — the engine's winner string
+    # only captures "<Team> wins!", so ledger['draw'] is the draw signal for the coach
+    # (src/library.js verdictOf). Always set: export_one uses its presence to spot
+    # cache entries exported before draws were recorded.
+    out['ledger']['draw'] = bool((_vri_verdict(vri) or {}).get('draw'))
     mp = _multi_parts(res, hdr, vri_players)
     if mp:
         out['timeline'] = {'header': hdr, 'segments': [], 'transitions': []}
