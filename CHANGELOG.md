@@ -28,6 +28,7 @@ The Circle Simulator is unchanged.
 - Replay library: load a whole folder, then search, filter and sort.
 - Trends across your fights: results by jet matchup and the mistakes that keep coming up.
 - Next-finding button and keyboard shortcuts.
+- Instructions for getting replays off a Meta Quest 3.
 
 ### Good to know
 - The statistics come from a limited set of recorded duels. Read them as strong hints, not game rules.

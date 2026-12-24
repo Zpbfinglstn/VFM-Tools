@@ -90,7 +90,13 @@ Every replay is analyzed deterministically from 3D telemetry, with no cloud API 
 1. Open the [hosted Replay Debrief](https://Zpbfinglstn.github.io/VFM-Tools/) (or download `index.html` and open it locally in any modern browser).
 2. Click **Open replay folder** or **Choose files**, or drop files or a folder anywhere on the page. More than one replay opens the library.
    - VFM saves two files per fight with the same name. The `.vrb` holds the flying; the `.vri` holds pilots, jets, score and date. Load both: without the `.vri`, jets, results and dates are missing.
-   - Not sure where they are? Search your PC for files ending in `.vrb`.
+   - **From a Meta Quest 3:**
+     1. Connect the headset to your PC with a USB cable.
+     2. Put the headset on and select **Allow** when it asks for access to data. No prompt? Check the headset's notifications.
+     3. On the PC, open File Explorer, then **Quest 3 → Internal shared storage → Android**. Find the VFM folder (usually inside `data`), then open **Replays**.
+     4. Copy the **Replays** folder to your PC.
+     5. In the app, click **Open replay folder** and choose your copy.
+   - **Playing on PC?** Search your computer for files ending in `.vrb`.
    - **Note:** Full BFM Coach and Lessons analysis runs on 1v1 engagements; multi-aircraft lobbies load for 3D/cockpit playback with 1v1 coaching suppressed.
 3. Optional: turn on **Hide callsigns** under **Display** before recording clips or taking screenshots.
 
