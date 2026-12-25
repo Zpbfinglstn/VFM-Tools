@@ -83,9 +83,8 @@ def test_page_matches_the_dev_page(artifact):
 
 
 def test_size_bound(artifact):
-    # modules + upload + 4-replay demo bundle; v16.5: Demo 04 (replay157) is a
-    # 4:48 multiplayer lobby — 6 aircraft keyframes at full 4.6 Hz + 11 missiles
-    # push the bundle to ~1.15 MB (fidelity kept; no decimation).
+    # modules + upload + six-replay demo bundle; the 3v2 lobby (replay222) is the
+    # biggest at 6 aircraft keyframes — fidelity kept; no decimation.
     assert os.path.getsize(artifact[0]) < 1_250_000
 
 

@@ -22,9 +22,13 @@ The Circle Simulator is unchanged.
 ### 3D view
 - New solid models for the T-15, T-16 and T-18.
 - Sky, horizon, ground grid and altitude markers.
+- Trails now default to 20,000 ft.
+- The full-match trail shows only where the jets have been, with an option to draw the path ahead as a dashed line.
+- Height lines down to the ground can be turned off.
 
 ### Interface
 - Redesigned for PC and phone.
+- Six demo fights to watch: one-circle, two-circle, a dynamic fight and a 3v2.
 - Replay library: load a whole folder, then search, filter and sort.
 - Trends across your fights: results by jet matchup and the mistakes that keep coming up.
 - Next-finding button and keyboard shortcuts.

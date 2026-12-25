@@ -122,7 +122,7 @@ node tools/measure_numbers.mjs --write      # put the measured values into src/g
 
 ## Privacy & Excluded Files
 
-- **`cache/` and raw `.vrb`/`.vri` replays are excluded** from this repo because they contain real player callsigns. The four demos embedded in `../index.html` are recursively scrubbed to `Pilot 1`, `Pilot 2` and so on at build time by `_anonymize()` in `tools/build_standalone.py`.
+- **`cache/` and raw `.vrb`/`.vri` replays are excluded** from this repo because they contain real player callsigns. The six demos embedded in `../index.html` are recursively scrubbed to `Pilot 1`, `Pilot 2` and so on at build time by `_anonymize()` in `tools/build_standalone.py`.
 - `tests/test_standalone.py`'s anonymization check reads callsigns from a local, uncommitted `tests/real_names.txt` file (one name per line).
 - Reference manuals (Shaw / AT-38B PDFs) are excluded for copyright; rule citations reference verified chapter/page numbers only (`engine/at38_sections.txt` contains a short public-domain USAF excerpt).
 ## Development

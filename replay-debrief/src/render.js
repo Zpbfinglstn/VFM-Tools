@@ -120,19 +120,6 @@ export function trailAlpha(frac) {
   return 0.12 + 0.88 * f * f;
 }
 
-function polyline(ctx, rows, uptoT, cam, view, color, width) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-  ctx.beginPath();
-  let started = false;
-  for (const r of rows) {
-    if (uptoT !== null && r[0] > uptoT) break;
-    const s = project([r[1], r[2], r[3]], cam, view.w, view.h);
-    if (!started) { ctx.moveTo(s.x, s.y); started = true; } else ctx.lineTo(s.x, s.y);
-  }
-  ctx.stroke();
-}
-
 // The orbit camera as a function: world point -> [right, up, depth], not clamped, so lines
 // and polygons that pass behind the camera can be clipped properly (project() clamps).
 export function camSpace(cam) {
@@ -209,8 +196,9 @@ function paintWorld(ctx, cam, view) {
   }
 }
 
-// Height above the ground: a post down to y = 0 with a tick every 1,000 ft (longer at
-// 5,000 ft), and the jet's track drawn flat on the ground below it.
+// Height above the ground: the jet's track drawn flat on the ground below it (always),
+// plus — unless the heightLine option is off — a post down to y = 0 with a tick every
+// 1,000 ft (longer at 5,000 ft).
 function paintAltitude(ctx, rows, t, toCam, lens, rgb, maxDistM) {
   const pos = lerpKf(rows, t).pos;
   ctx.strokeStyle = 'rgba(8,14,14,0.55)'; ctx.lineWidth = 2;
@@ -218,6 +206,7 @@ function paintAltitude(ctx, rows, t, toCam, lens, rgb, maxDistM) {
   const path = trailPoints(rows, t, Math.max(maxDistM, 600));
   for (let i = 1; i < path.length; i++) segment(ctx, toCam, lens, [path[i - 1].p[0], 0, path[i - 1].p[2]], [path[i].p[0], 0, path[i].p[2]]);
   ctx.stroke();
+  if (!SETTINGS.heightLine) return;
   ctx.strokeStyle = `rgba(${rgb.map(c => Math.round(c + (255 - c) * 0.35))},0.8)`; ctx.lineWidth = 1;
   ctx.beginPath(); segment(ctx, toCam, lens, pos, [pos[0], 0, pos[2]]);
   const step = 1000 / FT;
@@ -249,6 +238,29 @@ export function trailPoints(rows, t, maxDistM) {
     out.push({ p, q: rows[i].slice(7, 11), d: last.d + seg });
   }
   return out;
+}
+
+// v17: world points of a jet's path between two times, as segments split at respawn
+// jumps (> 2000 m between consecutive points, the trailPoints rule). Both ends are
+// interpolated with lerpKf, so a past path ends exactly at the jet and a future path
+// starts exactly at it. Pure: rows in, segments out.
+export function pathPoints(rows, from, to) {
+  if (!rows.length || !(to > from)) return [];
+  const segs = [];
+  let seg = [lerpKf(rows, from).pos];
+  let prev = seg[0];
+  const step = p => {
+    const jump = Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]);
+    if (jump > 2000) { if (seg.length > 1) segs.push(seg); seg = []; }
+    seg.push(p); prev = p;
+  };
+  for (const r of rows) {
+    if (r[0] <= from || r[0] >= to) continue;
+    step(r.slice(1, 4));
+  }
+  step(lerpKf(rows, to).pos);
+  if (seg.length > 1) segs.push(seg);
+  return segs;
 }
 
 // The trail is a wing-wide ribbon, lit on its upper side and dark underneath, so bank and
@@ -418,6 +430,42 @@ function drawFlares(ctx, data, t, cam, view) {
   }
 }
 
+// v17: the faint full-match line (past only, under the ribbon) and the optional
+// dashed future path, drawn for every jet currently on screen — 1v1 and lobbies alike.
+// Uses the near-plane-clipped segment(), split at respawn jumps by pathPoints().
+function paintPaths(ctx, list, t, toCam, lens) {
+  const full = (SETTINGS.trailDistFt || 0) >= 30000;
+  const future = !!SETTINGS.futurePath;
+  if (!full && !future) return;
+  for (const j of list) {
+    const rows = j.rows;
+    if (!rows.length) continue;
+    if (full) {
+      const segs = pathPoints(rows, rows[0][0], t);
+      if (segs.length) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(220,232,245,0.28)';
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        for (const s of segs) for (let i = 1; i < s.length; i++) segment(ctx, toCam, lens, s[i - 1], s[i]);
+        ctx.stroke();
+      }
+    }
+    if (future) {
+      const segs = pathPoints(rows, t, rows[rows.length - 1][0]);
+      if (segs.length) {
+        ctx.strokeStyle = `rgba(${j.rgb.join(',')},0.75)`;
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        for (const s of segs) for (let i = 1; i < s.length; i++) segment(ctx, toCam, lens, s[i - 1], s[i]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+  }
+}
+
 // All aircraft with their world effects, far to near. jets: [{key, rows, friendly, role,
 // label, model}]. Returns the on-screen marks overlays.js hangs the labels on.
 function paintJets(ctx, jets, t, cam, view) {
@@ -428,6 +476,7 @@ function paintJets(ctx, jets, t, cam, view) {
   const minPx = view.w <= 800 ? 42 : 58;
   const list = jets.map(j => { const s = lerpKf(j.rows, t); return Object.assign({ s, d: toCam(s.pos)[2], rgb: tintOf(j.friendly) }, j); })
     .sort((a, b) => b.d - a.d);
+  paintPaths(ctx, list, t, toCam, lens);
   for (const j of list) paintAltitude(ctx, j.rows, t, toCam, lens, j.rgb, maxDistM);
   for (const j of list) paintTrail(ctx, j.rows, t, toCam, lens, j.rgb, maxDistM, eye);
   const marks = [];
@@ -468,10 +517,6 @@ export function drawScene(ctx, data, t, cam, view) {
   const sl = sideLabels(data);
   const self = validRows(data.keyframes[sl.self]);
   const bandit = validRows(data.keyframes[sl.bandit]);
-  if ((SETTINGS.trailDistFt || 0) >= 30000) {   // full-match path only at the Full setting
-    polyline(ctx, self, null, cam, view, 'rgba(220,232,245,0.28)', 1);
-    polyline(ctx, bandit, null, cam, view, 'rgba(220,232,245,0.28)', 1);
-  }
   const jets = [{ key: sl.self, rows: self, friendly: true, role: 'SELF', label: sl.selfLabel, model: jt[sl.self] || 'generic' },
                 { key: sl.bandit, rows: bandit, friendly: false, role: 'BANDIT', label: sl.banditLabel, model: jt[sl.bandit] || 'generic' }];
   const marks = paintJets(ctx, jets.filter(j => j.rows.length), t, cam, view);

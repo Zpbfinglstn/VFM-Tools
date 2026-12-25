@@ -30,17 +30,20 @@ ORDER = ['state.js', 'jetmodels.js', 'settings.js', 'ui.js', 'library.js', 'pers
 # namespace object per module: 'game-numbers.js' -> M_GAME_NUMBERS
 NS_OF = {m: 'M_' + re.sub(r'\W', '_', m[:-3]).upper() for m in ORDER}
 
-# v4 bundle (Dave 2026-12-14): three demo replays embedded so first-run users see the
-# full system without uploading their own. Dave's own 1c/2c turn-kill demos land later.
-# v5 phase 3 (Gemini spec): curriculum titles + build-time anonymization — real
-# player names NEVER ship in the artifact (Pilot 1 / Pilot 2 everywhere, values+keys).
-BUNDLED_REPLAYS = ['replay232', 'replay255', 'replay257',
-                   'replay222']  # v16.3.1: Dave swap 233->232; v16.5.1: demo 04 -> 3v2 lobby (Gemini spec)
+# v17 bundle: six demo replays embedded so first-run users see the full system without
+# uploading their own — one-circle, two-circle, a radius fight, a rate fight, a dynamic
+# fight and a 3v2 lobby, in that order. Titles are parsed by demoCard() in src/upload.js
+# as 'NN · <jets> — <title> (m:ss)'; the (m:ss) is the app's clock() of the replay's
+# timeline end_t. v5 phase 3 (Gemini spec): curriculum titles + build-time anonymization —
+# real player names NEVER ship in the artifact (Pilot 1 / Pilot 2 everywhere, values+keys).
+BUNDLED_REPLAYS = ['replay257', 'replay255', 'replay201', 'replay100', 'replay232', 'replay222']
 BUNDLE_TITLES = {
-    'replay232': '01 \u00b7 T-16 vs T-15 \u2014 Dynamic Multi-Regime Fight to Gun Kill (1:47)',
-    'replay255': '02 \u00b7 T-16 vs T-15 \u2014 Basic 2-Circle to Gun Kill (0:44)',
-    'replay257': '03 \u00b7 T-15 vs T-16 \u2014 Basic 1-Circle to Gun Kill (0:34)',
-    'replay222': '04 \u00b7 3v2 T-16 Lobby \u2014 3K/0D Furball (1:04)',
+    'replay257': '01 \u00b7 T-15 vs T-16 \u2014 One-Circle Basics (0:34)',
+    'replay255': '02 \u00b7 T-16 vs T-15 \u2014 Two-Circle Basics (0:44)',
+    'replay201': '03 \u00b7 T-16 vs T-16 \u2014 One-Circle Radius Fight (0:41)',
+    'replay100': '04 \u00b7 T-16 vs T-15 \u2014 Sustained Two-Circle Rate Fight (1:18)',
+    'replay232': '05 \u00b7 T-16 vs T-15 \u2014 Dynamic Fight: Turns, Scissors, and Defence (1:47)',
+    'replay222': '06 \u00b7 T-16 / T-18 Lobby \u2014 3v2 Furball (1:04)',
 }
 
 def _anonymize(obj, names):
@@ -149,7 +152,7 @@ def module_to_iife(name, js, sources):
 def build(cache_dir, static_dir, out_path, bundle_all=False):
     """Emit the standalone HTML; returns {"bytes", "replays", "stripped"} manifest.
     E1 (amended v4): NO Dave replays embedded — privacy. The only data tags are the
-    three BUNDLED_REPLAYS demo replays (index + per-replay JSON), so a first-run user
+    six BUNDLED_REPLAYS demo replays (index + per-replay JSON), so a first-run user
     sees the full system immediately; everything else is still parsed in-browser from
     a user-uploaded .vrb. cache_dir feeds the bundle index/data."""
     # v4: brand assets inline as data URIs (single-file portability); missing file -> key omitted,
@@ -180,7 +183,7 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
     # loadIndex prefer these over fetch). '</' escaped so JSON can never close the tag.
     import json as _json
     # v12: --all bundles EVERY cached replay (full-corpus artifact for grading /
-    # external review, ~31MB); default stays the 3 demo replays (privacy, E1 v4)
+    # external review, ~31MB); default stays the six demo replays (privacy, E1 v4)
     if bundle_all:
         import glob as _glob
         names = sorted((_glob.glob(os.path.join(cache_dir, 'replays', '*.json'))),
@@ -238,7 +241,7 @@ def build(cache_dir, static_dir, out_path, bundle_all=False):
             '<title>Dave\'s VFM Replay Debrief</title>\n<link rel="icon" id="vfm-favicon">\n'
             '<style>' + css + '</style>\n'
             '</head>\n<body>\n' + body_html + '\n' + '\n'.join(scripts) + '\n</body>\n</html>\n')
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
     return {'bytes': os.path.getsize(out_path), 'replays': len(bundled), 'stripped': []}

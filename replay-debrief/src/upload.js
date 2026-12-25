@@ -270,7 +270,7 @@ function fillPicker(entries) {
 }
 async function openDemo(name) { if (await loadReplay(name)) hideStart(); }
 
-function demoCard(d) { // "01 · T-16 vs T-15 — Basic 2-Circle to Gun Kill (0:44)"
+function demoCard(d) { // "02 · T-16 vs T-15 — Two-Circle Basics (0:44)"
   const m = /^\d+ \u00b7 (.+?) \u2014 (.+?)(?: \((\d+:\d+)\))?$/.exec(d.name) || [null, '', d.name, ''];
   return h('button', { type: 'button', class: 'demo', 'data-demo': d.name, onclick: () => openDemo(d.name) },
     h('span', { class: 'demo-top' }, h('span', { class: 'chip', text: m[1] }), h('span', { class: 'muted', text: m[3] || '' })),
@@ -315,7 +315,7 @@ export function initUpload(startHidden) {
       h('p', { text: 'Watch your Virtual Fighter Maneuvers fights again in 3D or from the cockpit, and see what to fix next. Everything runs in this page: your replays are never uploaded.' }),
       back = h('div', { class: 'load-row' }, h('button', { type: 'button', class: 'btn', text: 'Back to the replay', onclick: hideStart }))),
     h('div', { class: 'start-cols' + (list.length ? '' : ' one') }, drop,
-      list.length ? h('section', null, h('h2', { text: 'Try a demo' }), h('p', { text: 'Four recorded fights.'.replace('Four', ['', 'One', 'Two', 'Three', 'Four'][list.length] || String(list.length)) }),
+      list.length ? h('section', null, h('h2', { text: 'Try a demo' }), h('p', { text: 'Four recorded fights.'.replace('Four', ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'][list.length] || String(list.length)) }),
         h('div', { class: 'demos' }, ...list.map(demoCard))) : null)));
   document.body.append(screen, multiIn, folderIn, vrbIn, vriIn, jsonIn);
   // drops work everywhere, also while a replay is open

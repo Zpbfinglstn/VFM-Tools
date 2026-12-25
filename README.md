@@ -41,7 +41,7 @@ Full [patch notes](./CHANGELOG.md).
 Drop in your `.vrb` / `.vri` replay files (or an entire replay folder) and break down every merge, rate fight, rolling scissors, and gun pass—right in your browser, with zero installs and zero uploads.
 
 > **100% Local & Private:** Built as a single self-contained HTML file with an in-browser LZ4 decompressor and binary `.vrb` parser. Your replays never leave your machine.  
-> **Try it immediately:** Open the [live app](https://Zpbfinglstn.github.io/VFM-Tools/) (or [`index.html`](./index.html)) to explore 4 bundled, anonymized demo fights—no replay files required.
+> **Try it immediately:** Open the [live app](https://Zpbfinglstn.github.io/VFM-Tools/) (or [`index.html`](./index.html)) to explore six bundled, anonymized demo fights—no replay files required.
 
 ### Feature Tour
 

@@ -178,3 +178,27 @@ test('trailPoints: starts at the jet, ends exactly at the length limit, stops at
   rows[0][1] = -9000;
   assert.equal(R.trailPoints(rows, 2.5, 99999).length, 3);
 });
+
+test('pathPoints: past ends at the jet and holds nothing later, future starts at it, a respawn jump splits', () => {
+  const rows = [0, 1, 2, 3].map(t => [t, t * 200, 0, 0, 200, 0, 0, 0, 0, 0, 1]);
+  // past 0 -> 2.5: interpolated end exactly at lerpKf(rows, 2.5).pos, nothing beyond
+  const past = R.pathPoints(rows, 0, 2.5);
+  assert.equal(past.length, 1);
+  assert.deepEqual(past[0][past[0].length - 1], [500, 0, 0]);
+  assert.ok(past.every(s => s.every(p => p[0] <= 500 + 1e-9)));
+  // future 2.5 -> end: starts exactly at the jet, nothing earlier
+  const fut = R.pathPoints(rows, 2.5, 3);
+  assert.equal(fut.length, 1);
+  assert.deepEqual(fut[0][0], [500, 0, 0]);
+  assert.ok(fut.every(s => s.every(p => p[0] >= 500 - 1e-9)));
+  // degenerate ranges and empty rows
+  assert.deepEqual(R.pathPoints(rows, 2.5, 2.5), []);
+  assert.deepEqual(R.pathPoints([], 0, 1), []);
+  // respawn jump (> 2000 m) splits the line, same rule as trailPoints
+  const rows2 = [0, 1, 2, 3, 4].map(t => [t, t * 200, 0, 0, 200, 0, 0, 0, 0, 0, 1]);
+  rows2[2][1] = 9000;   // teleport mid-path
+  const segs = R.pathPoints(rows2, 0, 4);
+  assert.equal(segs.length, 2);
+  assert.ok(segs[0].every(p => p[0] <= 500), 'pre-jump segment stays before the jump');
+  assert.ok(segs[1].every(p => p[0] >= 600), 'post-jump segment never bridges back');
+});

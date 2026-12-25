@@ -12,7 +12,9 @@ export const SETTINGS = {
   liftVector: false,   // q-rotated up-axis line from the icon (F1: to screen edge)
   noseVector: false,   // v16.5.1: OFF by default (Dave: distracting orange line); opt-in via Display
   cameraFocus: 'self', // v16.5.1: 'self' (selected player) | 'midpoint' (between self & bandit)
-  trailDistFt: 10000,  // v16.3 §5: trailing ribbon distance behind the jet (ft); 0=off, 30000=full
+  trailDistFt: 20000,  // v17: trailing ribbon distance behind the jet (ft); 0=off, 30000=full
+  futurePath: false,   // v17: dashed team-tint line from each jet to the end of the replay (any trail length)
+  heightLine: true,    // v17: vertical post + 1,000 ft ticks down to the ground (the ground track stays)
   gunFunnel: true,     // v4: dynamic EEGS gun funnel in cockpit view
   offBoresightRings: false, // v9 §1.2: opt-in 10/20/30deg nose-anchored rings
   anonymizeNames: false,    // v5: display-only Pilot 1/2 remap

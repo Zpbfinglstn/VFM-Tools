@@ -648,11 +648,13 @@ async def main(argv=None):
                         ['gun tracers', True], ['lift vector', False], ['nose vector', False],  # v16.5.1: OFF by default (Dave feedback)
                         ['energy readout (Es)', False],
                         ['energy graph (Es vs t)', True],  # v16.3 §4: desktop default ON (harness 1600px)
+                        ['future path', False],  # v17: opt-in dashed future flight path
+                        ['height lines', True],  # v17: post + ticks to the ground, ON by default
                         ['EEGS gun funnel', True],
                         ['off-boresight rings (10\u00b0\u201330\u00b0)', False],  # v9 opt-in row
                         ['anonymize names', False]]
                 check('gear-panel', got.get('before') == 'none' and got.get('after') != 'none'
-                      and sorted(got.get('boxes')) == sorted(want) and got.get('sl') == ['0', '30000', '1000', '10000'],
+                      and sorted(got.get('boxes')) == sorted(want) and got.get('sl') == ['0', '30000', '1000', '20000'],
                       json.dumps(got))
             async def overlays_toggle():
                 await open_at(59.7, 'replay194')  # cache bullet t=59.2 in flight (no endT -> +BULLET_MS)
